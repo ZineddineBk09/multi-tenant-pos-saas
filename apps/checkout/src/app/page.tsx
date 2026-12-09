@@ -34,6 +34,7 @@ export default function CheckoutPage() {
   const [receipt, setReceipt] = useState<Order | null>(null);
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState("");
+  const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null);
 
   useEffect(() => {
     apiFetch("/auth/me").catch((err) => {
@@ -59,6 +60,7 @@ export default function CheckoutPage() {
   }, [search]);
 
   function addToCart(product: Product) {
+    setIdempotencyKey(null);
     setCart((prev) => {
       const existing = prev.find((item) => item.product.id === product.id);
       if (existing) {
@@ -75,6 +77,7 @@ export default function CheckoutPage() {
   }
 
   function updateQty(productId: string, delta: number) {
+    setIdempotencyKey(null);
     setCart((prev) =>
       prev
         .map((item) =>
@@ -97,10 +100,15 @@ export default function CheckoutPage() {
     if (cart.length === 0) return;
     setProcessing(true);
     setError("");
+    const key = idempotencyKey ?? crypto.randomUUID();
+    if (!idempotencyKey) setIdempotencyKey(key);
 
     try {
       const order = await apiFetch<Order>("/orders", {
         method: "POST",
+        headers: {
+          "Idempotency-Key": key,
+        },
         body: JSON.stringify({
           items: cart.map((item) => ({
             productId: item.product.id,
@@ -110,6 +118,7 @@ export default function CheckoutPage() {
       });
       setReceipt(order);
       setCart([]);
+      setIdempotencyKey(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Checkout failed");
     } finally {

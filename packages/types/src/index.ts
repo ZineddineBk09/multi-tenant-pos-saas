@@ -37,6 +37,7 @@ export interface Product {
   price: string;
   stockQty: number;
   lowStockThreshold: number;
+  archivedAt: string | null;
   createdAt: string;
   updatedAt: string;
   category?: Category | null;
@@ -46,6 +47,8 @@ export interface InventoryMovement {
   id: string;
   tenantId: string;
   productId: string;
+  actorId: string | null;
+  orderId: string | null;
   delta: number;
   reason: string;
   createdAt: string;

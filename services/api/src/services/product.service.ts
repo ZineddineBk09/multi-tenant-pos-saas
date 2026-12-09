@@ -7,6 +7,7 @@ import {
   gte,
   ilike,
   inventoryMovements,
+  isNull,
   or,
   products,
   sql,
@@ -20,19 +21,19 @@ export class ProductService {
     tx: DbTransaction,
     params: { q?: string; categoryId?: string; limit: number; offset: number },
   ): Promise<{ data: Product[]; total: number }> {
-    const conditions = [];
+    const conditions = [isNull(products.archivedAt)];
 
     if (params.q) {
       const escaped = escapeLike(params.q);
       conditions.push(
-        or(ilike(products.name, `%${escaped}%`), ilike(products.sku, `%${escaped}%`)),
+        or(ilike(products.name, `%${escaped}%`), ilike(products.sku, `%${escaped}%`))!,
       );
     }
     if (params.categoryId) {
       conditions.push(eq(products.categoryId, params.categoryId));
     }
 
-    const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+    const whereClause = and(...conditions);
 
     const [rows, countRows] = await Promise.all([
       tx
@@ -62,7 +63,10 @@ export class ProductService {
       .from(products)
       .leftJoin(categories, eq(products.categoryId, categories.id))
       .where(
-        or(ilike(products.name, `%${escaped}%`), ilike(products.sku, `%${escaped}%`)),
+        and(
+          isNull(products.archivedAt),
+          or(ilike(products.name, `%${escaped}%`), ilike(products.sku, `%${escaped}%`)),
+        ),
       )
       .limit(20);
 
@@ -74,7 +78,7 @@ export class ProductService {
       .select({ product: products, category: categories })
       .from(products)
       .leftJoin(categories, eq(products.categoryId, categories.id))
-      .where(eq(products.id, id))
+      .where(and(eq(products.id, id), isNull(products.archivedAt)))
       .limit(1);
 
     return row ? mapProduct(row.product, row.category) : null;
@@ -83,6 +87,7 @@ export class ProductService {
   static async createProduct(
     tx: DbTransaction,
     tenantId: string,
+    actorId: string,
     data: {
       name: string;
       sku: string;
@@ -115,6 +120,17 @@ export class ProductService {
       .returning();
 
     if (!product) throw new Error("Failed to create product");
+
+    if (data.stockQty > 0) {
+      await tx.insert(inventoryMovements).values({
+        tenantId,
+        productId: product.id,
+        actorId,
+        delta: data.stockQty,
+        reason: "Initial stock",
+      });
+    }
+
     return mapProduct(product);
   }
 
@@ -141,7 +157,7 @@ export class ProductService {
     const [product] = await tx
       .update(products)
       .set({ ...data, updatedAt: new Date() })
-      .where(eq(products.id, id))
+      .where(and(eq(products.id, id), isNull(products.archivedAt)))
       .returning();
 
     if (!product) throw new NotFoundError("Product not found");
@@ -149,12 +165,14 @@ export class ProductService {
   }
 
   static async deleteProduct(tx: DbTransaction, id: string): Promise<void> {
-    const [deleted] = await tx
-      .delete(products)
-      .where(eq(products.id, id))
+    const now = new Date();
+    const [archived] = await tx
+      .update(products)
+      .set({ archivedAt: now, updatedAt: now })
+      .where(and(eq(products.id, id), isNull(products.archivedAt)))
       .returning({ id: products.id });
 
-    if (!deleted) throw new NotFoundError("Product not found");
+    if (!archived) throw new NotFoundError("Product not found");
   }
 
   static async listCategories(tx: DbTransaction): Promise<Category[]> {
@@ -179,6 +197,7 @@ export class ProductService {
   static async adjustStock(
     tx: DbTransaction,
     tenantId: string,
+    actorId: string,
     input: { productId: string; delta: number; reason: string },
   ): Promise<Product> {
     const [updated] = await tx
@@ -189,8 +208,12 @@ export class ProductService {
       })
       .where(
         input.delta < 0
-          ? and(eq(products.id, input.productId), gte(products.stockQty, -input.delta))
-          : eq(products.id, input.productId),
+          ? and(
+              eq(products.id, input.productId),
+              isNull(products.archivedAt),
+              gte(products.stockQty, -input.delta),
+            )
+          : and(eq(products.id, input.productId), isNull(products.archivedAt)),
       )
       .returning();
 
@@ -198,7 +221,7 @@ export class ProductService {
       const [existing] = await tx
         .select({ id: products.id })
         .from(products)
-        .where(eq(products.id, input.productId))
+        .where(and(eq(products.id, input.productId), isNull(products.archivedAt)))
         .limit(1);
       if (!existing) throw new NotFoundError("Product not found");
       throw new InsufficientStockError("Insufficient stock");
@@ -207,6 +230,7 @@ export class ProductService {
     await tx.insert(inventoryMovements).values({
       tenantId,
       productId: input.productId,
+      actorId,
       delta: input.delta,
       reason: input.reason,
     });

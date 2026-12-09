@@ -5,6 +5,7 @@ import {
   foreignKey,
   index,
   integer,
+  jsonb,
   numeric,
   pgEnum,
   pgTable,
@@ -100,12 +101,15 @@ export const products = pgTable(
     price: numeric("price", { precision: 10, scale: 2 }).notNull(),
     stockQty: integer("stock_qty").notNull().default(0),
     lowStockThreshold: integer("low_stock_threshold").notNull().default(5),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     check("products_stock_qty_non_negative", sql`${table.stockQty} >= 0`),
-    uniqueIndex("products_tenant_sku_idx").on(table.tenantId, table.sku),
+    uniqueIndex("products_tenant_sku_idx")
+      .on(table.tenantId, table.sku)
+      .where(sql`${table.archivedAt} IS NULL`),
     uniqueIndex("products_tenant_id_id_idx").on(table.tenantId, table.id),
     index("products_tenant_category_idx").on(table.tenantId, table.categoryId),
   ],
@@ -181,6 +185,8 @@ export const inventoryMovements = pgTable(
     productId: uuid("product_id")
       .notNull()
       .references(() => products.id, { onDelete: "cascade" }),
+    actorId: uuid("actor_id").references(() => users.id),
+    orderId: uuid("order_id").references(() => orders.id, { onDelete: "set null" }),
     delta: integer("delta").notNull(),
     reason: text("reason").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -196,6 +202,24 @@ export const inventoryMovements = pgTable(
       foreignColumns: [products.tenantId, products.id],
       name: "inventory_movements_tenant_product_fk",
     }).onDelete("cascade"),
+  ],
+);
+
+export const idempotencyKeys = pgTable(
+  "idempotency_keys",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    key: text("key").notNull(),
+    requestHash: text("request_hash").notNull(),
+    statusCode: integer("status_code").notNull(),
+    responseBody: jsonb("response_body").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("idempotency_keys_tenant_key_idx").on(table.tenantId, table.key),
   ],
 );
 

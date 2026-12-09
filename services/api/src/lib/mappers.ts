@@ -56,6 +56,7 @@ export function mapProduct(
     price: row.price,
     stockQty: row.stockQty,
     lowStockThreshold: row.lowStockThreshold,
+    archivedAt: row.archivedAt ? row.archivedAt.toISOString() : null,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     category: category ? mapCategory(category) : null,

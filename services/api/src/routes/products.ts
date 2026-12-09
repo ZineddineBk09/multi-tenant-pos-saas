@@ -106,9 +106,10 @@ export async function productRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const data = createProductSchema.parse(request.body);
       const tenantId = request.user!.tenantId;
+      const actorId = request.user!.userId;
 
       const result = await runWithTenant(request, reply, (tx) =>
-        ProductService.createProduct(tx, tenantId, data),
+        ProductService.createProduct(tx, tenantId, actorId, data),
       );
       return reply.status(201).send(result);
     },
@@ -171,9 +172,10 @@ export async function productRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const data = adjustStockSchema.parse(request.body);
       const tenantId = request.user!.tenantId;
+      const actorId = request.user!.userId;
 
       const result = await runWithTenant(request, reply, (tx) =>
-        ProductService.adjustStock(tx, tenantId, data),
+        ProductService.adjustStock(tx, tenantId, actorId, data),
       );
       return result;
     },

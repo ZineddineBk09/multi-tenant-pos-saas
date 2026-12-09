@@ -445,4 +445,108 @@ describe("POS API integration: RLS, RBAC, Auth & Inventory Concurrency", () => {
     process.env.JWT_SECRET = prevSecret;
     process.env.CORS_ORIGIN = prevCors;
   });
+
+  it("supports Idempotency-Key replay/conflict, soft deletes sold products, and records movement actor/order", async () => {
+    const loginRes = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: `owner-${suffix}@a.test`,
+        password: "test-pass-1234",
+        tenantSlug: tenantASlug,
+      },
+    });
+    const cookies = extractCookies(loginRes.cookies);
+
+    const createRes = await app.inject({
+      method: "POST",
+      url: "/products",
+      cookies,
+      payload: {
+        name: "Idempotent Item",
+        sku: `IDEM-${suffix}`,
+        price: "15.00",
+        stockQty: 5,
+      },
+    });
+    expect(createRes.statusCode).toBe(201);
+    const createdProd = createRes.json();
+
+    const idemKey = `key-${suffix}`;
+    const order1 = await app.inject({
+      method: "POST",
+      url: "/orders",
+      cookies,
+      headers: { "idempotency-key": idemKey },
+      payload: { items: [{ productId: createdProd.id, quantity: 2 }] },
+    });
+    expect(order1.statusCode).toBe(201);
+
+    // Replay same key + payload -> returns exact same order without deducting stock again
+    const order2 = await app.inject({
+      method: "POST",
+      url: "/orders",
+      cookies,
+      headers: { "idempotency-key": idemKey },
+      payload: { items: [{ productId: createdProd.id, quantity: 2 }] },
+    });
+    expect(order2.statusCode).toBe(201);
+    expect(order2.json().id).toBe(order1.json().id);
+
+    // Reuse same key with different payload -> 409 Conflict
+    const orderConflict = await app.inject({
+      method: "POST",
+      url: "/orders",
+      cookies,
+      headers: { "idempotency-key": idemKey },
+      payload: { items: [{ productId: createdProd.id, quantity: 3 }] },
+    });
+    expect(orderConflict.statusCode).toBe(409);
+
+    // Verify stock is 3 (5 - 2, not 5 - 4) and movements have actorId & orderId
+    const prodCheck = await app.inject({
+      method: "GET",
+      url: `/products/${createdProd.id}`,
+      cookies,
+    });
+    expect(prodCheck.json().stockQty).toBe(3);
+
+    const mvs = await withTenantContext(tenantAId, async (tx) =>
+      tx
+        .select()
+        .from(inventoryMovements)
+        .where(eq(inventoryMovements.productId, createdProd.id)),
+    );
+    expect(mvs).toHaveLength(2); // Initial stock (+5) + Sale (-2)
+    expect(mvs.some((m) => m.orderId === order1.json().id && m.actorId !== null)).toBe(true);
+
+    // Soft delete the sold product -> must succeed (not 500 FK error) and hide from catalog
+    const delRes = await app.inject({
+      method: "DELETE",
+      url: `/products/${createdProd.id}`,
+      cookies,
+    });
+    expect(delRes.statusCode).toBe(200);
+
+    const afterDel = await app.inject({
+      method: "GET",
+      url: `/products/${createdProd.id}`,
+      cookies,
+    });
+    expect(afterDel.statusCode).toBe(404);
+
+    // SKU can be reused for a fresh active product after archiving
+    const reuseSku = await app.inject({
+      method: "POST",
+      url: "/products",
+      cookies,
+      payload: {
+        name: "Replacement Item",
+        sku: `IDEM-${suffix}`,
+        price: "19.99",
+        stockQty: 1,
+      },
+    });
+    expect(reuseSku.statusCode).toBe(201);
+  });
 });

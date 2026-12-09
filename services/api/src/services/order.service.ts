@@ -1,9 +1,13 @@
+import { createHash } from "node:crypto";
 import {
+  and,
   asc,
   type DbTransaction,
   eq,
+  idempotencyKeys,
   inArray,
   inventoryMovements,
+  isNull,
   orderItems,
   orders,
   products,
@@ -16,7 +20,7 @@ import {
   type Order,
   parsePriceToCents,
 } from "@pos/types";
-import { InsufficientStockError, NotFoundError } from "../lib/errors.js";
+import { ConflictError, InsufficientStockError, NotFoundError } from "../lib/errors.js";
 import { mapOrder } from "../lib/mappers.js";
 
 export interface CreateOrderInput {
@@ -25,10 +29,37 @@ export interface CreateOrderInput {
   items: Array<{ productId: string; quantity: number }>;
   taxRateBps?: number;
   taxInclusive?: boolean;
+  idempotencyKey?: string;
 }
 
 export class OrderService {
   static async createOrder(tx: DbTransaction, input: CreateOrderInput): Promise<Order> {
+    const requestHash = input.idempotencyKey
+      ? createHash("sha256")
+          .update(
+            JSON.stringify(
+              [...input.items].sort((a, b) => a.productId.localeCompare(b.productId)),
+            ),
+          )
+          .digest("hex")
+      : null;
+
+    if (input.idempotencyKey && requestHash) {
+      const [existingKey] = await tx
+        .select()
+        .from(idempotencyKeys)
+        .where(eq(idempotencyKeys.key, input.idempotencyKey))
+        .for("update")
+        .limit(1);
+
+      if (existingKey) {
+        if (existingKey.requestHash !== requestHash) {
+          throw new ConflictError("Idempotency-Key reused with different request payload");
+        }
+        return existingKey.responseBody as Order;
+      }
+    }
+
     const aggregatedQty = new Map<string, number>();
     for (const item of input.items) {
       aggregatedQty.set(
@@ -41,7 +72,7 @@ export class OrderService {
     const lockedProducts = await tx
       .select()
       .from(products)
-      .where(inArray(products.id, sortedProductIds))
+      .where(and(inArray(products.id, sortedProductIds), isNull(products.archivedAt)))
       .orderBy(asc(products.id))
       .for("update");
 
@@ -109,7 +140,6 @@ export class OrderService {
       })),
     );
 
-    // Batch stock decrement in a single SQL statement
     const valueTuples = sql.join(
       lineItems.map((item) => sql`(${item.productId}::uuid, ${item.quantity}::int)`),
       sql`, `,
@@ -120,6 +150,7 @@ export class OrderService {
           updated_at = NOW()
       FROM (VALUES ${valueTuples}) AS v(id, qty)
       WHERE p.id = v.id
+        AND p.archived_at IS NULL
         AND p.stock_qty >= v.qty
       RETURNING p.id
     `);
@@ -132,6 +163,8 @@ export class OrderService {
       lineItems.map((item) => ({
         tenantId: input.tenantId,
         productId: item.productId,
+        actorId: input.cashierId,
+        orderId: order.id,
         delta: -item.quantity,
         reason: `Sale #${order.id.slice(0, 8)}`,
       })),
@@ -142,7 +175,7 @@ export class OrderService {
       .from(orderItems)
       .where(eq(orderItems.orderId, order.id));
 
-    return {
+    const orderDto: Order = {
       ...mapOrder(order),
       items: items.map((item) => ({
         id: item.id,
@@ -154,6 +187,18 @@ export class OrderService {
         productName: item.productName,
       })),
     };
+
+    if (input.idempotencyKey && requestHash) {
+      await tx.insert(idempotencyKeys).values({
+        tenantId: input.tenantId,
+        key: input.idempotencyKey,
+        requestHash,
+        statusCode: 201,
+        responseBody: orderDto,
+      });
+    }
+
+    return orderDto;
   }
 
   static async getOrderById(tx: DbTransaction, id: string): Promise<Order | null> {

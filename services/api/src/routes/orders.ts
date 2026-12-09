@@ -26,12 +26,18 @@ export async function orderRoutes(app: FastifyInstance) {
       const body = createOrderSchema.parse(request.body);
       const tenantId = request.user!.tenantId;
       const cashierId = request.user!.userId;
+      const rawKey = request.headers["idempotency-key"];
+      const idempotencyKey =
+        typeof rawKey === "string" && rawKey.trim().length > 0 && rawKey.trim().length <= 128
+          ? rawKey.trim()
+          : undefined;
 
       const result = await runWithTenant(request, reply, (tx) =>
         OrderService.createOrder(tx, {
           tenantId,
           cashierId,
           items: body.items,
+          idempotencyKey,
         }),
       );
 
