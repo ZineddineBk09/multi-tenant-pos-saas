@@ -1,0 +1,342 @@
+import { randomUUID } from "node:crypto";
+import bcrypt from "bcryptjs";
+import type { FastifyInstance } from "fastify";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  client,
+  closeDb,
+  db,
+  eq,
+  inventoryMovements,
+  products,
+  sql,
+  tenants,
+  users,
+  withTenantContext,
+} from "@pos/database";
+import { buildApp } from "../index.js";
+
+function extractCookies(setCookies: Array<{ name: string; value: string }>) {
+  return Object.fromEntries(setCookies.map((c) => [c.name, c.value]));
+}
+
+describe("POS API integration: RLS, RBAC, Auth & Inventory Concurrency", () => {
+  let app: FastifyInstance;
+  const suffix = randomUUID().slice(0, 8);
+  let tenantAId = "";
+  let tenantBId = "";
+  const tenantASlug = `test-a-${suffix}`;
+  const tenantBSlug = `test-b-${suffix}`;
+  let tenantAProductId = "";
+  let tenantBProductId = "";
+  let tenantBOrderId = "";
+
+  beforeAll(async () => {
+    app = await buildApp();
+    const passwordHash = await bcrypt.hash("test-pass-1234", 10);
+
+    const [tA] = await db
+      .insert(tenants)
+      .values({ slug: tenantASlug, name: `Tenant A ${suffix}`, plan: "pro" })
+      .returning();
+    const [tB] = await db
+      .insert(tenants)
+      .values({ slug: tenantBSlug, name: `Tenant B ${suffix}`, plan: "starter" })
+      .returning();
+
+    if (!tA || !tB) throw new Error("Failed to seed test tenants");
+    tenantAId = tA.id;
+    tenantBId = tB.id;
+
+    await withTenantContext(tenantAId, async (tx) => {
+      await tx.insert(users).values([
+        {
+          tenantId: tenantAId,
+          email: `owner-${suffix}@a.test`,
+          passwordHash,
+          name: "Owner A",
+          role: "owner",
+        },
+        {
+          tenantId: tenantAId,
+          email: `cashier-${suffix}@a.test`,
+          passwordHash,
+          name: "Cashier A",
+          role: "cashier",
+        },
+      ]);
+
+      const [prodA] = await tx
+        .insert(products)
+        .values({
+          tenantId: tenantAId,
+          name: `Widget A ${suffix}`,
+          sku: `W-A-${suffix}`,
+          price: "10.00",
+          stockQty: 3,
+        })
+        .returning();
+      if (!prodA) throw new Error("Failed to create product A");
+      tenantAProductId = prodA.id;
+    });
+
+    await withTenantContext(tenantBId, async (tx) => {
+      const [ownerB] = await tx
+        .insert(users)
+        .values({
+          tenantId: tenantBId,
+          email: `owner-${suffix}@b.test`,
+          passwordHash,
+          name: "Owner B",
+          role: "owner",
+        })
+        .returning();
+
+      const [prodB] = await tx
+        .insert(products)
+        .values({
+          tenantId: tenantBId,
+          name: `Secret B ${suffix}`,
+          sku: `S-B-${suffix}`,
+          price: "25.00",
+          stockQty: 10,
+        })
+        .returning();
+
+      if (!ownerB || !prodB) throw new Error("Failed to seed tenant B");
+      tenantBProductId = prodB.id;
+    });
+
+    const loginB = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: `owner-${suffix}@b.test`,
+        password: "test-pass-1234",
+        tenantSlug: tenantBSlug,
+      },
+    });
+    expect(loginB.statusCode).toBe(200);
+    const orderB = await app.inject({
+      method: "POST",
+      url: "/orders",
+      cookies: extractCookies(loginB.cookies),
+      payload: { items: [{ productId: tenantBProductId, quantity: 1 }] },
+    });
+    expect(orderB.statusCode).toBe(201);
+    tenantBOrderId = orderB.json().id;
+  });
+
+  afterAll(async () => {
+    if (tenantAId) await db.delete(tenants).where(eq(tenants.id, tenantAId));
+    if (tenantBId) await db.delete(tenants).where(eq(tenants.id, tenantBId));
+    await app.close();
+    await closeDb();
+  });
+
+  it("enforces PostgreSQL RLS isolation at the database and HTTP layers", async () => {
+    const [roleInfo] = await client`
+      SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user
+    `;
+    expect(roleInfo?.rolsuper).toBe(false);
+    expect(roleInfo?.rolbypassrls).toBe(false);
+
+    // Querying products without tenant context must be blocked by RLS
+    await expect(db.select().from(products)).rejects.toThrow();
+
+    // Tenant A context cannot see Tenant B product
+    const tenantARows = await withTenantContext(tenantAId, async (tx) =>
+      tx.select().from(products).where(eq(products.id, tenantBProductId)),
+    );
+    expect(tenantARows).toHaveLength(0);
+
+    const loginA = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: `owner-${suffix}@a.test`,
+        password: "test-pass-1234",
+        tenantSlug: tenantASlug,
+      },
+    });
+    const cookiesA = extractCookies(loginA.cookies);
+
+    const crossProd = await app.inject({
+      method: "GET",
+      url: `/products/${tenantBProductId}`,
+      cookies: cookiesA,
+    });
+    expect(crossProd.statusCode).toBe(404);
+
+    const crossOrder = await app.inject({
+      method: "GET",
+      url: `/orders/${tenantBOrderId}`,
+      cookies: cookiesA,
+    });
+    expect(crossOrder.statusCode).toBe(404);
+  });
+
+  it("blocks tenant enumeration and enforces RBAC roles", async () => {
+    const tenantsRes = await app.inject({ method: "GET", url: "/tenants" });
+    expect(tenantsRes.statusCode).toBe(404);
+
+    const cashierLogin = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: `cashier-${suffix}@a.test`,
+        password: "test-pass-1234",
+        tenantSlug: tenantASlug,
+      },
+    });
+    expect(cashierLogin.statusCode).toBe(200);
+    const cashierCookies = extractCookies(cashierLogin.cookies);
+
+    const createRes = await app.inject({
+      method: "POST",
+      url: "/products",
+      cookies: cashierCookies,
+      payload: { name: "Blocked", sku: `BLK-${suffix}`, price: "5.00" },
+    });
+    expect(createRes.statusCode).toBe(403);
+
+    const deleteRes = await app.inject({
+      method: "DELETE",
+      url: `/products/${tenantAProductId}`,
+      cookies: cashierCookies,
+    });
+    expect(deleteRes.statusCode).toBe(403);
+
+    const adjustRes = await app.inject({
+      method: "POST",
+      url: "/inventory/adjust",
+      cookies: cashierCookies,
+      payload: { productId: tenantAProductId, delta: 5, reason: "Unauthorized" },
+    });
+    expect(adjustRes.statusCode).toBe(403);
+
+    const listRes = await app.inject({
+      method: "GET",
+      url: "/products",
+      cookies: cashierCookies,
+    });
+    expect(listRes.statusCode).toBe(200);
+  });
+
+  it("rotates refresh tokens, revokes sessions on logout, and rejects weak prod JWT_SECRET", async () => {
+    const prevEnv = process.env.NODE_ENV;
+    const prevSecret = process.env.JWT_SECRET;
+    process.env.NODE_ENV = "production";
+    process.env.JWT_SECRET = "change-me-in-production-use-a-long-random-string";
+    await expect(buildApp()).rejects.toThrow(/JWT_SECRET/);
+    process.env.NODE_ENV = prevEnv;
+    process.env.JWT_SECRET = prevSecret;
+
+    const loginRes = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: `owner-${suffix}@a.test`,
+        password: "test-pass-1234",
+        tenantSlug: tenantASlug,
+      },
+    });
+    const cookies = extractCookies(loginRes.cookies);
+    expect(cookies.pos_access_token).toBeTruthy();
+    expect(cookies.pos_refresh_token).toBeTruthy();
+
+    const refreshRes = await app.inject({
+      method: "POST",
+      url: "/auth/refresh",
+      cookies,
+    });
+    expect(refreshRes.statusCode).toBe(200);
+    const rotatedCookies = extractCookies(refreshRes.cookies);
+
+    // Replaying the old refresh token must fail
+    const replayRes = await app.inject({
+      method: "POST",
+      url: "/auth/refresh",
+      cookies,
+    });
+    expect(replayRes.statusCode).toBe(401);
+
+    // Logging out all sessions bumps tokenVersion and immediately invalidates access cookie
+    const logoutRes = await app.inject({
+      method: "POST",
+      url: "/auth/logout",
+      cookies: rotatedCookies,
+      payload: { allSessions: true },
+    });
+    expect(logoutRes.statusCode).toBe(204);
+
+    const meAfterLogout = await app.inject({
+      method: "GET",
+      url: "/auth/me",
+      cookies: rotatedCookies,
+    });
+    expect(meAfterLogout.statusCode).toBe(401);
+  });
+
+  it("prevents duplicate-item overselling and concurrent stock races", async () => {
+    const loginRes = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: `owner-${suffix}@a.test`,
+        password: "test-pass-1234",
+        tenantSlug: tenantASlug,
+      },
+    });
+    const cookies = extractCookies(loginRes.cookies);
+
+    // Duplicate item lines exceeding stockQty (2 + 2 > 3)
+    const dupRes = await app.inject({
+      method: "POST",
+      url: "/orders",
+      cookies,
+      payload: {
+        items: [
+          { productId: tenantAProductId, quantity: 2 },
+          { productId: tenantAProductId, quantity: 2 },
+        ],
+      },
+    });
+    expect(dupRes.statusCode).toBe(400);
+
+    // 5 concurrent orders of qty 1 against stock 3 -> exactly 3 succeed, 2 fail
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        app.inject({
+          method: "POST",
+          url: "/orders",
+          cookies,
+          payload: { items: [{ productId: tenantAProductId, quantity: 1 }] },
+        }),
+      ),
+    );
+    expect(results.filter((r) => r.statusCode === 201)).toHaveLength(3);
+    expect(results.filter((r) => r.statusCode !== 201)).toHaveLength(2);
+
+    // Stock cannot go negative via /inventory/adjust
+    const negAdjust = await app.inject({
+      method: "POST",
+      url: "/inventory/adjust",
+      cookies,
+      payload: { productId: tenantAProductId, delta: -1, reason: "Shrinkage" },
+    });
+    expect(negAdjust.statusCode).toBe(409);
+
+    // Verify inventory_movements recorded all 3 sales
+    const [mvSummary] = await withTenantContext(tenantAId, async (tx) =>
+      tx
+        .select({
+          count: sql<number>`count(*)::int`,
+          sumDelta: sql<number>`coalesce(sum(${inventoryMovements.delta}), 0)::int`,
+        })
+        .from(inventoryMovements)
+        .where(eq(inventoryMovements.productId, tenantAProductId)),
+    );
+    expect(mvSummary).toEqual({ count: 3, sumDelta: -3 });
+  });
+});

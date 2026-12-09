@@ -9,6 +9,24 @@ on:
 jobs:
   ci:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_admin_password
+          POSTGRES_DB: pos_saas
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d pos_saas"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://pos_app:pos_secret@localhost:5432/pos_saas
+      MIGRATION_DATABASE_URL: postgresql://postgres:postgres_admin_password@localhost:5432/pos_saas
+      JWT_SECRET: ci-integration-test-secret-minimum-32-chars
     steps:
       - uses: actions/checkout@v4
 
@@ -19,6 +37,15 @@ jobs:
           node-version: 20
           cache: pnpm
 
+      - name: Provision non-superuser RLS application role
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+          PGPASSWORD=postgres_admin_password psql -h localhost -U postgres -d pos_saas -f packages/database/init/01-role.sql
+
       - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
       - run: pnpm typecheck
       - run: pnpm build
+      - run: pnpm db:migrate
+      - run: pnpm db:seed
+      - run: pnpm test

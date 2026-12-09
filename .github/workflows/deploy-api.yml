@@ -9,25 +9,27 @@ on:
       - "pnpm-lock.yaml"
 
 jobs:
-  deploy:
+  verify-and-package:
     runs-on: ubuntu-latest
     services:
       postgres:
         image: postgres:16-alpine
         env:
-          POSTGRES_USER: pos_app
-          POSTGRES_PASSWORD: pos_secret
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_admin_password
           POSTGRES_DB: pos_saas
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
+          --health-cmd "pg_isready -U postgres -d pos_saas"
+          --health-interval 5s
           --health-timeout 5s
-          --health-retries 5
+          --health-retries 10
     env:
       DATABASE_URL: postgresql://pos_app:pos_secret@localhost:5432/pos_saas
-      JWT_SECRET: ci-test-secret
+      MIGRATION_DATABASE_URL: postgresql://postgres:postgres_admin_password@localhost:5432/pos_saas
+      JWT_SECRET: ci-smoke-test-secret-minimum-32-chars-long
+      NODE_ENV: production
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -35,8 +37,11 @@ jobs:
         with:
           node-version: 20
           cache: pnpm
+      - name: Provision non-superuser RLS application role
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+          PGPASSWORD=postgres_admin_password psql -h localhost -U postgres -d pos_saas -f packages/database/init/01-role.sql
       - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @pos/database db:generate
       - run: pnpm db:migrate
       - run: pnpm --filter @pos/api build
       - name: Smoke test compiled API entrypoint
@@ -51,3 +56,6 @@ jobs:
             sleep 1
           done
           exit 1
+      - name: Trigger production deploy hook
+        if: ${{ secrets.API_DEPLOY_WEBHOOK_URL != '' }}
+        run: curl -fsSL -X POST "${{ secrets.API_DEPLOY_WEBHOOK_URL }}"

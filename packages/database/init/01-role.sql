@@ -1,8 +1,8 @@
--- Create application role without superuser privileges (RLS enforcement)
+-- Create application role without superuser or bypassrls privileges (RLS enforcement)
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'pos_app') THEN
-    CREATE ROLE pos_app LOGIN PASSWORD 'pos_secret';
+    CREATE ROLE pos_app LOGIN PASSWORD 'pos_secret' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
   END IF;
 END
 $$;
