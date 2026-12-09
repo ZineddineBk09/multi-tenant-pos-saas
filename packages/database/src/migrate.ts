@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -16,38 +15,8 @@ async function main() {
   const migrationClient = postgres(migrationUrl, { max: 1 });
   const migrationDb = drizzle(migrationClient);
 
-  console.log("Running Drizzle migrations...");
+  console.log("Running unified Drizzle migrations (schema + RLS)...");
   await migrate(migrationDb, { migrationsFolder: join(__dirname, "../drizzle") });
-
-  console.log("Applying RLS policies...");
-  const rlsSql = readFileSync(
-    join(__dirname, "../migrations/0001_rls_policies.sql"),
-    "utf-8",
-  );
-
-  const statements = rlsSql
-    .split(";")
-    .map((s) =>
-      s
-        .split("\n")
-        .filter((line) => !line.trim().startsWith("--"))
-        .join("\n")
-        .trim(),
-    )
-    .filter((s) => s.length > 0);
-
-  for (const statement of statements) {
-    try {
-      await migrationClient.unsafe(statement);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (message.includes("already exists")) {
-        console.log(`Skipping (already exists): ${statement.slice(0, 60)}...`);
-        continue;
-      }
-      throw error;
-    }
-  }
 
   console.log("Migrations complete.");
   await migrationClient.end();

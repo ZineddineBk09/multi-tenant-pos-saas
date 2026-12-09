@@ -3,6 +3,7 @@ import bcrypt from "bcryptjs";
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  assertRlsEnforced,
   client,
   closeDb,
   db,
@@ -141,8 +142,11 @@ describe("POS API integration: RLS, RBAC, Auth & Inventory Concurrency", () => {
     expect(roleInfo?.rolsuper).toBe(false);
     expect(roleInfo?.rolbypassrls).toBe(false);
 
-    // Querying products without tenant context must be blocked by RLS
-    await expect(db.select().from(products)).rejects.toThrow();
+    await expect(assertRlsEnforced()).resolves.toBeUndefined();
+
+    // Querying products without tenant context must return 0 rows cleanly (no 22P02)
+    const noCtxRows = await db.select().from(products);
+    expect(noCtxRows).toHaveLength(0);
 
     // Tenant A context cannot see Tenant B product
     const tenantARows = await withTenantContext(tenantAId, async (tx) =>

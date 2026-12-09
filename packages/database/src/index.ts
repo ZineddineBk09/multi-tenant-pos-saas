@@ -1,6 +1,7 @@
 export { db, client } from "./client.js";
 export * from "./schema/index.js";
 export {
+  assertRlsEnforced,
   withTenantContext,
   withoutTenantContext,
   closeDb,

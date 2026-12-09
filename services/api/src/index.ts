@@ -3,6 +3,7 @@ import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
 import rateLimit from "@fastify/rate-limit";
 import Fastify from "fastify";
+import { assertRlsEnforced } from "@pos/database";
 import { authenticate, validateAuthConfig } from "./lib/auth.js";
 import { globalErrorHandler } from "./lib/errors.js";
 import { authRoutes } from "./routes/auth.js";
@@ -49,6 +50,7 @@ async function buildApp() {
 }
 
 async function main() {
+  await assertRlsEnforced();
   const app = await buildApp();
   await app.listen({ port: PORT, host: "0.0.0.0" });
   console.log(`API listening on http://localhost:${PORT}`);
