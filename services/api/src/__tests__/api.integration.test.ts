@@ -302,7 +302,7 @@ describe("POS API integration: RLS, RBAC, Auth & Inventory Concurrency", () => {
         ],
       },
     });
-    expect(dupRes.statusCode).toBe(400);
+    expect(dupRes.statusCode).toBe(409);
 
     // 5 concurrent orders of qty 1 against stock 3 -> exactly 3 succeed, 2 fail
     const results = await Promise.all(
@@ -316,7 +316,7 @@ describe("POS API integration: RLS, RBAC, Auth & Inventory Concurrency", () => {
       ),
     );
     expect(results.filter((r) => r.statusCode === 201)).toHaveLength(3);
-    expect(results.filter((r) => r.statusCode !== 201)).toHaveLength(2);
+    expect(results.filter((r) => r.statusCode === 409)).toHaveLength(2);
 
     // Stock cannot go negative via /inventory/adjust
     const negAdjust = await app.inject({
@@ -338,5 +338,64 @@ describe("POS API integration: RLS, RBAC, Auth & Inventory Concurrency", () => {
         .where(eq(inventoryMovements.productId, tenantAProductId)),
     );
     expect(mvSummary).toEqual({ count: 3, sumDelta: -3 });
+  });
+
+  it("validates params/queries, escapes LIKE wildcards, paginates, and maps DB errors cleanly", async () => {
+    const loginRes = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: `owner-${suffix}@a.test`,
+        password: "test-pass-1234",
+        tenantSlug: tenantASlug,
+      },
+    });
+    const cookies = extractCookies(loginRes.cookies);
+
+    const badProdId = await app.inject({
+      method: "GET",
+      url: "/products/not-a-uuid",
+      cookies,
+    });
+    expect(badProdId.statusCode).toBe(400);
+
+    const badOrderId = await app.inject({
+      method: "GET",
+      url: "/orders/not-a-uuid",
+      cookies,
+    });
+    expect(badOrderId.statusCode).toBe(400);
+
+    // Duplicate SKU returns 409 Conflict instead of 500
+    const dupSku = await app.inject({
+      method: "POST",
+      url: "/products",
+      cookies,
+      payload: {
+        name: "Duplicate SKU",
+        sku: `W-A-${suffix}`,
+        price: "9.99",
+      },
+    });
+    expect(dupSku.statusCode).toBe(409);
+
+    // Empty PATCH returns 400; PATCH ignores/disallows direct stockQty bypass when empty
+    const emptyPatch = await app.inject({
+      method: "PATCH",
+      url: `/products/${tenantAProductId}`,
+      cookies,
+      payload: { stockQty: 999 },
+    });
+    expect(emptyPatch.statusCode).toBe(400);
+
+    // Escaped wildcard '%' must not match Widget A
+    const wildcardSearch = await app.inject({
+      method: "GET",
+      url: "/products?q=%25&limit=10&offset=0",
+      cookies,
+    });
+    expect(wildcardSearch.statusCode).toBe(200);
+    expect(wildcardSearch.json().data).toHaveLength(0);
+    expect(wildcardSearch.json().total).toBe(0);
   });
 });

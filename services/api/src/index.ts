@@ -4,6 +4,7 @@ import cors from "@fastify/cors";
 import rateLimit from "@fastify/rate-limit";
 import Fastify from "fastify";
 import { authenticate, validateAuthConfig } from "./lib/auth.js";
+import { globalErrorHandler } from "./lib/errors.js";
 import { authRoutes } from "./routes/auth.js";
 import { orderRoutes } from "./routes/orders.js";
 import { productRoutes } from "./routes/products.js";
@@ -22,6 +23,7 @@ async function buildApp() {
 
   const app = Fastify({ logger: true });
 
+  app.setErrorHandler(globalErrorHandler);
   app.decorate("authenticate", authenticate);
 
   await app.register(cookie);

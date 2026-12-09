@@ -104,21 +104,27 @@ export default function InventoryPage() {
     e.preventDefault();
     setError("");
 
-    const body = {
-      ...form,
-      categoryId: form.categoryId || null,
-    };
-
     try {
       if (editing) {
+        const updatePayload = {
+          name: form.name,
+          sku: form.sku,
+          price: form.price,
+          lowStockThreshold: form.lowStockThreshold,
+          categoryId: form.categoryId || null,
+        };
         await apiFetch(`/products/${editing.id}`, {
           method: "PATCH",
-          body: JSON.stringify(body),
+          body: JSON.stringify(updatePayload),
         });
       } else {
+        const createPayload = {
+          ...form,
+          categoryId: form.categoryId || null,
+        };
         await apiFetch("/products", {
           method: "POST",
-          body: JSON.stringify(body),
+          body: JSON.stringify(createPayload),
         });
       }
       setDialogOpen(false);
@@ -271,15 +277,17 @@ export default function InventoryPage() {
             <Label htmlFor="price">Price</Label>
             <Input id="price" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} required />
           </div>
-          <div>
-            <Label htmlFor="stock">Stock Qty</Label>
-            <Input
-              id="stock"
-              type="number"
-              value={form.stockQty}
-              onChange={(e) => setForm({ ...form, stockQty: Number(e.target.value) })}
-            />
-          </div>
+          {!editing && (
+            <div>
+              <Label htmlFor="stock">Initial Stock Qty</Label>
+              <Input
+                id="stock"
+                type="number"
+                value={form.stockQty}
+                onChange={(e) => setForm({ ...form, stockQty: Number(e.target.value) })}
+              />
+            </div>
+          )}
           <div>
             <Label htmlFor="category">Category</Label>
             <Select
