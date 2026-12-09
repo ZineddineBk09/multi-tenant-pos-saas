@@ -1,6 +1,7 @@
 import type {
   CashShift,
   Category,
+  Customer,
   Location,
   Order,
   OrderItem,
@@ -13,6 +14,7 @@ import type {
 import type {
   cashShifts as cashShiftsTable,
   categories as categoriesTable,
+  customers as customersTable,
   locations as locationsTable,
   orderItems as orderItemsTable,
   orders as ordersTable,
@@ -33,6 +35,7 @@ type DbOrderItem = typeof orderItemsTable.$inferSelect;
 type DbPayment = typeof paymentsTable.$inferSelect;
 type DbCashShift = typeof cashShiftsTable.$inferSelect;
 type DbRefund = typeof refundsTable.$inferSelect;
+type DbCustomer = typeof customersTable.$inferSelect;
 
 export function mapTenant(row: DbTenant): Tenant {
   return {
@@ -118,12 +121,26 @@ export function mapOrderItem(row: DbOrderItem): OrderItem {
   };
 }
 
+export function mapCustomer(row: DbCustomer): Customer {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    name: row.name,
+    email: row.email,
+    phone: row.phone,
+    taxExempt: row.taxExempt,
+    loyaltyPoints: row.loyaltyPoints,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
 export function mapOrder(row: DbOrder): Order {
   return {
     id: row.id,
     tenantId: row.tenantId,
     locationId: row.locationId,
     shiftId: row.shiftId,
+    customerId: row.customerId,
     cashierId: row.cashierId,
     status: row.status,
     subtotal: row.subtotal,

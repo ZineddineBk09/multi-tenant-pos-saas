@@ -158,11 +158,23 @@ export interface CashShift {
   closedAt: string | null;
 }
 
+export interface Customer {
+  id: string;
+  tenantId: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  taxExempt: boolean;
+  loyaltyPoints: number;
+  createdAt: string;
+}
+
 export interface Order {
   id: string;
   tenantId: string;
   locationId: string | null;
   shiftId: string | null;
+  customerId: string | null;
   cashierId: string;
   status: OrderStatus;
   subtotal: string;

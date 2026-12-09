@@ -3,6 +3,7 @@ import {
   and,
   asc,
   cashShifts,
+  customers,
   db,
   type DbTransaction,
   desc,
@@ -52,6 +53,7 @@ export interface CreateOrderInput {
   cashierId: string;
   locationId?: string;
   shiftId?: string;
+  customerId?: string;
   items: Array<{ productId: string; quantity: number; discountCents?: number }>;
   discountCents?: number;
   payments?: PaymentInput[];
@@ -191,8 +193,24 @@ export class OrderService {
     }
 
     const discountedTotalPreTax = grossLinesCents - orderDiscountCents;
-    const taxRateBps = input.taxRateBps ?? tenantCfg?.taxRateBps ?? DEFAULT_TAX_RATE_BPS;
-    const taxInclusive = input.taxInclusive ?? tenantCfg?.taxInclusive ?? false;
+
+    let customerTaxExempt = false;
+    if (input.customerId) {
+      const [cust] = await tx
+        .select({ id: customers.id, taxExempt: customers.taxExempt })
+        .from(customers)
+        .where(eq(customers.id, input.customerId))
+        .limit(1);
+      if (!cust) throw new NotFoundError("Customer not found");
+      customerTaxExempt = cust.taxExempt;
+    }
+
+    const taxRateBps = customerTaxExempt
+      ? 0
+      : (input.taxRateBps ?? tenantCfg?.taxRateBps ?? DEFAULT_TAX_RATE_BPS);
+    const taxInclusive = customerTaxExempt
+      ? false
+      : (input.taxInclusive ?? tenantCfg?.taxInclusive ?? false);
     const taxCents = calculateTaxCents(discountedTotalPreTax, taxRateBps, taxInclusive);
     const netSubtotalCents = taxInclusive
       ? discountedTotalPreTax - taxCents
@@ -244,6 +262,7 @@ export class OrderService {
         tenantId: input.tenantId,
         locationId,
         shiftId: resolvedShiftId,
+        customerId: input.customerId ?? null,
         cashierId: input.cashierId,
         status: "completed",
         subtotal: centsToDecimalString(netSubtotalCents),
@@ -325,6 +344,16 @@ export class OrderService {
         reason: `Sale #${order.id.slice(0, 8)}`,
       })),
     );
+
+    if (input.customerId && totalCents > 0) {
+      const earnedPoints = Math.floor(totalCents / 100);
+      if (earnedPoints > 0) {
+        await tx
+          .update(customers)
+          .set({ loyaltyPoints: sql`${customers.loyaltyPoints} + ${earnedPoints}` })
+          .where(eq(customers.id, input.customerId));
+      }
+    }
 
     const orderDto: Order = {
       ...mapOrder(order),

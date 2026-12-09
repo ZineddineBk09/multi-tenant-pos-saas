@@ -1,8 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ApiClientError, apiFetch } from "@pos/api-client";
-import type { Category, Product } from "@pos/types";
+import { ApiClientError, apiFetch, getApiUrl } from "@pos/api-client";
+import { formatCurrency, type Category, type Product, type Tenant } from "@pos/types";
 import {
   Badge,
   Button,
@@ -40,14 +40,44 @@ const emptyForm: ProductForm = {
   categoryId: "",
 };
 
+const PAGE_SIZE = 25;
+
+function parseCsvRows(text: string) {
+  const lines = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length < 2) return [];
+  const dataLines = lines[0]?.toLowerCase().startsWith("sku,") ? lines.slice(1) : lines;
+  return dataLines.map((line) => {
+    const cols = line.split(",").map((c) => c.trim().replace(/^"|"$/g, ""));
+    return {
+      sku: cols[0] ?? "",
+      name: cols[1] ?? "",
+      price: cols[2] ?? "0.00",
+      stockQty: Number(cols[3] ?? 0),
+      lowStockThreshold: Number(cols[4] ?? 5),
+      categoryName: cols[5] || null,
+    };
+  });
+}
+
 export default function InventoryPage() {
+  const [tenant, setTenant] = useState<Tenant | null>(null);
   const [products, setProducts] = useState<Product[]>([]);
+  const [total, setTotal] = useState(0);
+  const [offset, setOffset] = useState(0);
   const [categories, setCategories] = useState<Category[]>([]);
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [categoryDialogOpen, setCategoryDialogOpen] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState("");
+  const [importDialogOpen, setImportDialogOpen] = useState(false);
+  const [csvText, setCsvText] = useState("sku,name,price,stockQty,lowStockThreshold,category\n");
+  const [statusMessage, setStatusMessage] = useState("");
   const [adjustDialog, setAdjustDialog] = useState<Product | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -58,24 +88,36 @@ export default function InventoryPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(search), 250);
+    const timer = setTimeout(() => {
+      setOffset(0);
+      setDebouncedSearch(search);
+    }, 250);
     return () => clearTimeout(timer);
   }, [search]);
 
+  useEffect(() => {
+    apiFetch<{ tenant: Tenant }>("/auth/me")
+      .then((res) => setTenant(res.tenant))
+      .catch(() => {});
+  }, []);
+
   const loadData = useCallback(async () => {
     const params = new URLSearchParams();
+    params.set("limit", String(PAGE_SIZE));
+    params.set("offset", String(offset));
     if (debouncedSearch) params.set("q", debouncedSearch);
     if (categoryFilter) params.set("categoryId", categoryFilter);
 
     const [productsRes, categoriesRes] = await Promise.all([
-      apiFetch<{ data: Product[] }>(`/products?${params}`),
+      apiFetch<{ data: Product[]; total: number }>(`/products?${params}`),
       apiFetch<{ data: Category[] }>("/categories"),
     ]);
 
     setProducts(productsRes.data);
+    setTotal(productsRes.total);
     setCategories(categoriesRes.data);
     setLoading(false);
-  }, [debouncedSearch, categoryFilter]);
+  }, [debouncedSearch, categoryFilter, offset]);
 
   useEffect(() => {
     loadData().catch((err) => {
@@ -91,6 +133,7 @@ export default function InventoryPage() {
   function openCreate() {
     setEditing(null);
     setForm(emptyForm);
+    setError("");
     setDialogOpen(true);
   }
 
@@ -104,6 +147,7 @@ export default function InventoryPage() {
       lowStockThreshold: product.lowStockThreshold,
       categoryId: product.categoryId ?? "",
     });
+    setError("");
     setDialogOpen(true);
   }
 
@@ -113,25 +157,23 @@ export default function InventoryPage() {
 
     try {
       if (editing) {
-        const updatePayload = {
-          name: form.name,
-          sku: form.sku,
-          price: form.price,
-          lowStockThreshold: form.lowStockThreshold,
-          categoryId: form.categoryId || null,
-        };
         await apiFetch(`/products/${editing.id}`, {
           method: "PATCH",
-          body: JSON.stringify(updatePayload),
+          body: JSON.stringify({
+            name: form.name,
+            sku: form.sku,
+            price: form.price,
+            lowStockThreshold: form.lowStockThreshold,
+            categoryId: form.categoryId || null,
+          }),
         });
       } else {
-        const createPayload = {
-          ...form,
-          categoryId: form.categoryId || null,
-        };
         await apiFetch("/products", {
           method: "POST",
-          body: JSON.stringify(createPayload),
+          body: JSON.stringify({
+            ...form,
+            categoryId: form.categoryId || null,
+          }),
         });
       }
       setDialogOpen(false);
@@ -160,6 +202,7 @@ export default function InventoryPage() {
   async function handleAdjust(e: React.FormEvent) {
     e.preventDefault();
     if (!adjustDialog) return;
+    setError("");
 
     try {
       await apiFetch("/inventory/adjust", {
@@ -177,13 +220,73 @@ export default function InventoryPage() {
     }
   }
 
+  async function handleCreateCategory(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    try {
+      await apiFetch("/categories", {
+        method: "POST",
+        body: JSON.stringify({ name: newCategoryName }),
+      });
+      setNewCategoryName("");
+      setCategoryDialogOpen(false);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create category");
+    }
+  }
+
+  async function handleImportCsv(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    try {
+      const rows = parseCsvRows(csvText);
+      const res = await apiFetch<{ created: number; updated: number }>("/products/import", {
+        method: "POST",
+        body: JSON.stringify({ rows }),
+      });
+      setStatusMessage(`Imported CSV: ${res.created} created, ${res.updated} updated.`);
+      setImportDialogOpen(false);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "CSV import failed");
+    }
+  }
+
+  const currency = tenant?.currency ?? "USD";
+  const locale = tenant?.locale ?? "en-US";
+
   return (
     <PosShell title="Inventory" activeNav="inventory">
       <PageHeader
         title="Inventory Manager"
-        description="Products, categories, and stock levels for your store"
-        actions={<Button onClick={openCreate}>Add Product</Button>}
+        description="Products, categories, CSV import/export, and stock levels"
+        actions={
+          <>
+            <Button variant="outline" onClick={() => setCategoryDialogOpen(true)}>
+              + Category
+            </Button>
+            <Button variant="outline" onClick={() => setImportDialogOpen(true)}>
+              Import CSV
+            </Button>
+            <a href={`${getApiUrl()}/products/export.csv`}>
+              <Button variant="outline">Export CSV</Button>
+            </a>
+            <Button onClick={openCreate}>Add Product</Button>
+          </>
+        }
       />
+
+      {statusMessage && (
+        <div className="mb-4 rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2 text-sm text-emerald-800">
+          {statusMessage}
+        </div>
+      )}
+      {error && (
+        <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-sm text-red-700">
+          {error}
+        </div>
+      )}
 
       <div className="mb-6 flex flex-col gap-4 sm:flex-row">
         <Input
@@ -194,7 +297,10 @@ export default function InventoryPage() {
         />
         <Select
           value={categoryFilter}
-          onChange={(e) => setCategoryFilter(e.target.value)}
+          onChange={(e) => {
+            setOffset(0);
+            setCategoryFilter(e.target.value);
+          }}
           className="max-w-xs"
         >
           <option value="">All categories</option>
@@ -209,75 +315,120 @@ export default function InventoryPage() {
       {loading ? (
         <p className="text-slate-500">Loading products...</p>
       ) : (
-        <DataTable>
-          <Table>
-            <TableHead>
-              <tr>
-                <TableHeaderCell>Product</TableHeaderCell>
-                <TableHeaderCell>SKU</TableHeaderCell>
-                <TableHeaderCell>Category</TableHeaderCell>
-                <TableHeaderCell>Price</TableHeaderCell>
-                <TableHeaderCell>Stock</TableHeaderCell>
-                <TableHeaderCell>Actions</TableHeaderCell>
-              </tr>
-            </TableHead>
-            <TableBody>
-              {products.map((product) => (
-                <TableRow key={product.id}>
-                  <TableCell className="font-medium">{product.name}</TableCell>
-                  <TableCell>{product.sku}</TableCell>
-                  <TableCell>{product.category?.name ?? "—"}</TableCell>
-                  <TableCell>${product.price}</TableCell>
-                  <TableCell>
-                    <span className="mr-2">{product.stockQty}</span>
-                    {product.stockQty <= product.lowStockThreshold && (
-                      <Badge variant="warning">Low</Badge>
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex gap-2">
-                      <Button size="sm" variant="outline" onClick={() => openEdit(product)}>
-                        Edit
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => {
-                          setAdjustDialog(product);
-                          setAdjustDelta(0);
-                        }}
-                      >
-                        Adjust
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="destructive"
-                        onClick={() => setDeleteTarget(product)}
-                      >
-                        Delete
-                      </Button>
-                    </div>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </DataTable>
+        <>
+          <DataTable>
+            <Table>
+              <TableHead>
+                <tr>
+                  <TableHeaderCell>Product</TableHeaderCell>
+                  <TableHeaderCell>SKU</TableHeaderCell>
+                  <TableHeaderCell>Category</TableHeaderCell>
+                  <TableHeaderCell>Price</TableHeaderCell>
+                  <TableHeaderCell>Stock</TableHeaderCell>
+                  <TableHeaderCell>Actions</TableHeaderCell>
+                </tr>
+              </TableHead>
+              <TableBody>
+                {products.map((product) => (
+                  <TableRow key={product.id}>
+                    <TableCell className="font-medium">{product.name}</TableCell>
+                    <TableCell>{product.sku}</TableCell>
+                    <TableCell>{product.category?.name ?? "—"}</TableCell>
+                    <TableCell>{formatCurrency(product.price, currency, locale)}</TableCell>
+                    <TableCell>
+                      <span className="mr-2">{product.stockQty}</span>
+                      {product.stockQty <= product.lowStockThreshold && (
+                        <Badge variant="warning">Low</Badge>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex gap-2">
+                        <Button size="sm" variant="outline" onClick={() => openEdit(product)}>
+                          Edit
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            setAdjustDialog(product);
+                            setAdjustDelta(0);
+                          }}
+                        >
+                          Adjust
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="destructive"
+                          onClick={() => setDeleteTarget(product)}
+                        >
+                          Delete
+                        </Button>
+                      </div>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </DataTable>
+
+          <div className="mt-4 flex items-center justify-between text-sm text-slate-600">
+            <span>
+              Showing {products.length === 0 ? 0 : offset + 1}–{offset + products.length} of {total}
+            </span>
+            <div className="flex gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={offset === 0}
+                onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_SIZE))}
+              >
+                Previous
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={offset + PAGE_SIZE >= total}
+                onClick={() => setOffset((prev) => prev + PAGE_SIZE)}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
+        </>
       )}
 
-      <Dialog open={dialogOpen} onClose={() => setDialogOpen(false)} title={editing ? "Edit Product" : "Add Product"}>
+      <Dialog
+        open={dialogOpen}
+        onClose={() => setDialogOpen(false)}
+        title={editing ? "Edit Product" : "Add Product"}
+      >
         <form onSubmit={handleSave} className="space-y-4">
           <div>
             <Label htmlFor="name">Name</Label>
-            <Input id="name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
+            <Input
+              id="name"
+              value={form.name}
+              onChange={(e) => setForm({ ...form, name: e.target.value })}
+              required
+            />
           </div>
           <div>
             <Label htmlFor="sku">SKU</Label>
-            <Input id="sku" value={form.sku} onChange={(e) => setForm({ ...form, sku: e.target.value })} required />
+            <Input
+              id="sku"
+              value={form.sku}
+              onChange={(e) => setForm({ ...form, sku: e.target.value })}
+              required
+            />
           </div>
           <div>
             <Label htmlFor="price">Price</Label>
-            <Input id="price" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} required />
+            <Input
+              id="price"
+              value={form.price}
+              onChange={(e) => setForm({ ...form, price: e.target.value })}
+              required
+            />
           </div>
           {!editing && (
             <div>
@@ -308,6 +459,49 @@ export default function InventoryPage() {
           {error && <p className="text-sm text-red-600">{error}</p>}
           <Button type="submit" className="w-full">
             {editing ? "Save Changes" : "Create Product"}
+          </Button>
+        </form>
+      </Dialog>
+
+      <Dialog
+        open={categoryDialogOpen}
+        onClose={() => setCategoryDialogOpen(false)}
+        title="Add Category"
+      >
+        <form onSubmit={handleCreateCategory} className="space-y-4">
+          <div>
+            <Label htmlFor="cat-name">Category Name</Label>
+            <Input
+              id="cat-name"
+              value={newCategoryName}
+              onChange={(e) => setNewCategoryName(e.target.value)}
+              required
+            />
+          </div>
+          <Button type="submit" className="w-full">
+            Create Category
+          </Button>
+        </form>
+      </Dialog>
+
+      <Dialog
+        open={importDialogOpen}
+        onClose={() => setImportDialogOpen(false)}
+        title="Bulk Import Products (CSV)"
+      >
+        <form onSubmit={handleImportCsv} className="space-y-4">
+          <div>
+            <Label htmlFor="csv-input">Paste CSV (sku,name,price,stockQty,lowStockThreshold,category)</Label>
+            <textarea
+              id="csv-input"
+              rows={6}
+              value={csvText}
+              onChange={(e) => setCsvText(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 p-2 font-mono text-xs"
+            />
+          </div>
+          <Button type="submit" className="w-full">
+            Import Rows
           </Button>
         </form>
       </Dialog>
@@ -348,8 +542,8 @@ export default function InventoryPage() {
         onClose={() => setDeleteTarget(null)}
         onConfirm={confirmDelete}
         title="Delete Product"
-        description={`Are you sure you want to delete "${deleteTarget?.name ?? ""}"?`}
-        confirmLabel="Delete"
+        description={`Are you sure you want to archive "${deleteTarget?.name ?? ""}"?`}
+        confirmLabel="Archive"
         loading={deleting}
       />
     </PosShell>

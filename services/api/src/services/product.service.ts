@@ -303,4 +303,177 @@ export class ProductService {
 
     return mapProduct(updated);
   }
+
+  static async exportProductsCsv(tx: DbTransaction): Promise<string> {
+    const rows = await tx
+      .select({ product: products, category: categories })
+      .from(products)
+      .leftJoin(categories, eq(products.categoryId, categories.id))
+      .where(isNull(products.archivedAt))
+      .orderBy(asc(products.sku));
+
+    const escapeCsv = (val: string | number | null | undefined) => {
+      const str = String(val ?? "");
+      const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+      return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+    };
+
+    const header = "sku,name,price,stockQty,lowStockThreshold,category";
+    const lines = rows.map(({ product, category }) =>
+      [
+        escapeCsv(product.sku),
+        escapeCsv(product.name),
+        escapeCsv(product.price),
+        escapeCsv(product.stockQty),
+        escapeCsv(product.lowStockThreshold),
+        escapeCsv(category?.name ?? ""),
+      ].join(","),
+    );
+
+    return [header, ...lines].join("\n");
+  }
+
+  static async importProducts(
+    tx: DbTransaction,
+    tenantId: string,
+    actorId: string,
+    rows: Array<{
+      sku: string;
+      name: string;
+      price: string;
+      stockQty: number;
+      lowStockThreshold: number;
+      categoryName?: string | null;
+    }>,
+  ): Promise<{ created: number; updated: number }> {
+    const [tenant] = await db
+      .select({ plan: tenants.plan })
+      .from(tenants)
+      .where(eq(tenants.id, tenantId))
+      .limit(1);
+    if (!tenant) throw new NotFoundError("Tenant not found");
+
+    const limits = getPlanLimits(tenant.plan);
+    const defaultLoc = await TenantService.getDefaultLocation(tx, tenantId);
+
+    const existingCategories = await tx.select().from(categories);
+    const catMap = new Map(existingCategories.map((c) => [c.name.toLowerCase(), c.id]));
+
+    const existingProducts = await tx
+      .select()
+      .from(products)
+      .where(isNull(products.archivedAt));
+    const skuMap = new Map(existingProducts.map((p) => [p.sku.toLowerCase(), p]));
+
+    let activeCount = existingProducts.length;
+    let created = 0;
+    let updated = 0;
+
+    for (const row of rows) {
+      let categoryId: string | null = null;
+      if (row.categoryName && row.categoryName.trim()) {
+        const catKey = row.categoryName.trim().toLowerCase();
+        const existingCatId = catMap.get(catKey);
+        if (existingCatId) {
+          categoryId = existingCatId;
+        } else {
+          const [newCat] = await tx
+            .insert(categories)
+            .values({ tenantId, name: row.categoryName.trim() })
+            .returning();
+          if (newCat) {
+            catMap.set(catKey, newCat.id);
+            categoryId = newCat.id;
+          }
+        }
+      }
+
+      const existing = skuMap.get(row.sku.toLowerCase());
+      if (existing) {
+        const delta = row.stockQty - existing.stockQty;
+        await tx
+          .update(products)
+          .set({
+            name: row.name,
+            price: row.price,
+            stockQty: row.stockQty,
+            lowStockThreshold: row.lowStockThreshold,
+            categoryId,
+            updatedAt: new Date(),
+          })
+          .where(eq(products.id, existing.id));
+
+        if (delta !== 0) {
+          await tx
+            .insert(inventoryLevels)
+            .values({
+              tenantId,
+              locationId: defaultLoc.id,
+              productId: existing.id,
+              stockQty: row.stockQty,
+            })
+            .onConflictDoUpdate({
+              target: [
+                inventoryLevels.tenantId,
+                inventoryLevels.locationId,
+                inventoryLevels.productId,
+              ],
+              set: { stockQty: row.stockQty, updatedAt: new Date() },
+            });
+
+          await tx.insert(inventoryMovements).values({
+            tenantId,
+            locationId: defaultLoc.id,
+            productId: existing.id,
+            actorId,
+            delta,
+            reason: "CSV import sync",
+          });
+        }
+        updated += 1;
+      } else {
+        if (activeCount >= limits.maxProducts) {
+          throw new ForbiddenError(
+            `Plan "${tenant.plan}" allows at most ${limits.maxProducts} active products.`,
+          );
+        }
+        const [prod] = await tx
+          .insert(products)
+          .values({
+            tenantId,
+            name: row.name,
+            sku: row.sku,
+            price: row.price,
+            stockQty: row.stockQty,
+            lowStockThreshold: row.lowStockThreshold,
+            categoryId,
+          })
+          .returning();
+
+        if (prod) {
+          skuMap.set(row.sku.toLowerCase(), prod);
+          activeCount += 1;
+          await tx.insert(inventoryLevels).values({
+            tenantId,
+            locationId: defaultLoc.id,
+            productId: prod.id,
+            stockQty: row.stockQty,
+          });
+          if (row.stockQty > 0) {
+            await tx.insert(inventoryMovements).values({
+              tenantId,
+              locationId: defaultLoc.id,
+              productId: prod.id,
+              actorId,
+              delta: row.stockQty,
+              reason: "CSV import",
+            });
+          }
+          created += 1;
+        }
+      }
+    }
+
+    return { created, updated };
+  }
 }

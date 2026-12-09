@@ -14,6 +14,7 @@ const paymentInputSchema = z.object({
 const createOrderSchema = z.object({
   locationId: z.string().uuid().optional(),
   shiftId: z.string().uuid().optional(),
+  customerId: z.string().uuid().optional(),
   discountCents: z.number().int().min(0).default(0),
   items: z
     .array(
@@ -95,6 +96,7 @@ export async function orderRoutes(app: FastifyInstance) {
           cashierId,
           locationId: body.locationId,
           shiftId: body.shiftId,
+          customerId: body.customerId,
           discountCents: body.discountCents,
           items: body.items,
           payments: body.payments,

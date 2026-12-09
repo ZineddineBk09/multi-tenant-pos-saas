@@ -882,4 +882,89 @@ describe("POS API integration: RLS, RBAC, Auth & Inventory Concurrency", () => {
     });
     expect(prodAfter.json().stockQty).toBe(10);
   });
+
+  it("supports customer profiles (tax-exempt & loyalty points) and CSV import/export", async () => {
+    const loginOwner = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: `owner-${suffix}@a.test`,
+        password: "test-pass-1234",
+        tenantSlug: tenantASlug,
+      },
+    });
+    const ownerCookies = extractCookies(loginOwner.cookies);
+
+    // Create tax-exempt customer
+    const custRes = await app.inject({
+      method: "POST",
+      url: "/customers",
+      cookies: ownerCookies,
+      payload: {
+        name: "Nonprofit Org",
+        email: `org-${suffix}@example.org`,
+        taxExempt: true,
+      },
+    });
+    expect(custRes.statusCode).toBe(201);
+    const customerId = custRes.json().id;
+
+    // Import CSV with a dangerous formula-like name + category creation
+    const importRes = await app.inject({
+      method: "POST",
+      url: "/products/import",
+      cookies: ownerCookies,
+      payload: {
+        rows: [
+          {
+            sku: `CSV-${suffix}`,
+            name: "=CMD()",
+            price: "12.00",
+            stockQty: 5,
+            lowStockThreshold: 2,
+            categoryName: `BulkCat-${suffix}`,
+          },
+        ],
+      },
+    });
+    expect(importRes.statusCode).toBe(200);
+    expect(importRes.json()).toEqual({ created: 1, updated: 0 });
+
+    // Export CSV neutralizes formula injection
+    const csvRes = await app.inject({
+      method: "GET",
+      url: "/products/export.csv",
+      cookies: ownerCookies,
+    });
+    expect(csvRes.statusCode).toBe(200);
+    expect(csvRes.body).toContain("'=CMD()");
+
+    // Order for tax-exempt customer has 0 tax and accrues 12 loyalty points
+    const prodList = await app.inject({
+      method: "GET",
+      url: `/products?q=CSV-${suffix}`,
+      cookies: ownerCookies,
+    });
+    const csvProdId = prodList.json().data[0].id;
+
+    const custOrder = await app.inject({
+      method: "POST",
+      url: "/orders",
+      cookies: ownerCookies,
+      payload: {
+        customerId,
+        items: [{ productId: csvProdId, quantity: 1 }],
+      },
+    });
+    expect(custOrder.statusCode).toBe(201);
+    expect(custOrder.json().tax).toBe("0.00");
+    expect(custOrder.json().total).toBe("12.00");
+
+    const custList = await app.inject({
+      method: "GET",
+      url: `/customers?q=Nonprofit`,
+      cookies: ownerCookies,
+    });
+    expect(custList.json().data[0].loyaltyPoints).toBe(12);
+  });
 });

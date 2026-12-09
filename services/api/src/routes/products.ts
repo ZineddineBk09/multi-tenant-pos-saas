@@ -53,6 +53,22 @@ const adjustStockSchema = z.object({
   reason: z.string().trim().min(1).max(200),
 });
 
+const importProductsSchema = z.object({
+  rows: z
+    .array(
+      z.object({
+        sku: z.string().trim().min(1).max(100),
+        name: z.string().trim().min(1).max(200),
+        price: z.string().regex(/^\d+(\.\d{1,2})?$/),
+        stockQty: z.number().int().min(0).default(0),
+        lowStockThreshold: z.number().int().min(0).default(5),
+        categoryName: z.string().trim().max(100).nullable().optional(),
+      }),
+    )
+    .min(1)
+    .max(500),
+});
+
 export async function productRoutes(app: FastifyInstance) {
   app.get(
     "/products",
@@ -82,6 +98,37 @@ export async function productRoutes(app: FastifyInstance) {
         ProductService.searchProducts(tx, q),
       );
       return { data: result ?? [] };
+    },
+  );
+
+  app.get(
+    "/products/export.csv",
+    { preHandler: [app.authenticate] },
+    async (request, reply) => {
+      const csv = await runWithTenant(request, reply, (tx) =>
+        ProductService.exportProductsCsv(tx),
+      );
+      if (csv === undefined) return;
+      return reply
+        .header("Content-Type", "text/csv; charset=utf-8")
+        .header("Content-Disposition", 'attachment; filename="products.csv"')
+        .send(csv);
+    },
+  );
+
+  app.post(
+    "/products/import",
+    { preHandler: [app.authenticate, requireRole("owner", "manager")] },
+    async (request, reply) => {
+      const { rows } = importProductsSchema.parse(request.body);
+      return runWithTenant(request, reply, (tx) =>
+        ProductService.importProducts(
+          tx,
+          request.user!.tenantId,
+          request.user!.userId,
+          rows,
+        ),
+      );
     },
   );
 

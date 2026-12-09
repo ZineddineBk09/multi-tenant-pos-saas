@@ -213,6 +213,29 @@ export const cashShifts = pgTable(
   ],
 );
 
+export const customers = pgTable(
+  "customers",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    email: text("email"),
+    phone: text("phone"),
+    taxExempt: boolean("tax_exempt").notNull().default(false),
+    loyaltyPoints: integer("loyalty_points").notNull().default(0),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("customers_tenant_email_idx")
+      .on(table.tenantId, table.email)
+      .where(sql`${table.email} IS NOT NULL`),
+    uniqueIndex("customers_tenant_id_id_idx").on(table.tenantId, table.id),
+    index("customers_tenant_name_idx").on(table.tenantId, table.name),
+  ],
+);
+
 export const orders = pgTable(
   "orders",
   {
@@ -222,6 +245,7 @@ export const orders = pgTable(
       .references(() => tenants.id, { onDelete: "cascade" }),
     locationId: uuid("location_id").references(() => locations.id),
     shiftId: uuid("shift_id").references(() => cashShifts.id),
+    customerId: uuid("customer_id").references(() => customers.id, { onDelete: "set null" }),
     cashierId: uuid("cashier_id")
       .notNull()
       .references(() => users.id),
