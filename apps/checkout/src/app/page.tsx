@@ -1,11 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import { ApiClientError, apiFetch } from "@pos/api-client";
 import type { Order, Product } from "@pos/types";
 import {
-  AppShell,
   Badge,
   Button,
   Card,
@@ -14,6 +12,7 @@ import {
   CardTitle,
   Input,
   PageHeader,
+  PosShell,
 } from "@pos/ui";
 
 interface CartItem {
@@ -24,7 +23,6 @@ interface CartItem {
 const TAX_RATE = 0.08;
 
 export default function CheckoutPage() {
-  const router = useRouter();
   const [search, setSearch] = useState("");
   const [results, setResults] = useState<Product[]>([]);
   const [cart, setCart] = useState<CartItem[]>([]);
@@ -116,7 +114,7 @@ export default function CheckoutPage() {
 
   if (receipt) {
     return (
-      <AppShell title="Checkout">
+      <PosShell title="Checkout" activeNav="checkout">
         <div className="mx-auto max-w-md">
           <Card>
             <CardHeader>
@@ -155,27 +153,12 @@ export default function CheckoutPage() {
             </CardContent>
           </Card>
         </div>
-      </AppShell>
+      </PosShell>
     );
   }
 
   return (
-    <AppShell
-      title="Checkout"
-      nav={
-        <nav className="flex gap-4 text-sm">
-          <a href="/dashboard" className="text-slate-600 hover:text-slate-900">
-            Dashboard
-          </a>
-          <a href="/inventory" className="text-slate-600 hover:text-slate-900">
-            Inventory
-          </a>
-          <a href="/checkout" className="font-medium text-slate-900">
-            Checkout
-          </a>
-        </nav>
-      }
-    >
+    <PosShell title="Checkout" activeNav="checkout">
       <PageHeader title="Checkout Terminal" description="Search products and complete sales" />
 
       <div className="grid gap-8 lg:grid-cols-3">
@@ -278,6 +261,6 @@ export default function CheckoutPage() {
           </Card>
         </div>
       </div>
-    </AppShell>
+    </PosShell>
   );
 }

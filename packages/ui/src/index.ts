@@ -10,6 +10,7 @@ export {
 } from "./components/card";
 export {
   AppShell,
+  PosShell,
   PageHeader,
   DataTable,
   Table,
@@ -19,5 +20,5 @@ export {
   TableCell,
   TableHeaderCell,
 } from "./components/layout";
-export { Dialog, Label, Select } from "./components/dialog";
+export { ConfirmDialog, Dialog, Label, Select } from "./components/dialog";
 export { cn } from "./lib/utils";

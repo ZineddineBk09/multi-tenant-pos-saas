@@ -5,7 +5,6 @@ import { useRouter } from "next/navigation";
 import { apiFetch, logout } from "@pos/api-client";
 import type { Tenant, User } from "@pos/types";
 import {
-  AppShell,
   Button,
   Card,
   CardContent,
@@ -13,6 +12,7 @@ import {
   CardHeader,
   CardTitle,
   PageHeader,
+  PosShell,
 } from "@pos/ui";
 
 export default function DashboardPage() {
@@ -35,22 +35,7 @@ export default function DashboardPage() {
   }
 
   return (
-    <AppShell
-      title="POS SaaS"
-      nav={
-        <nav className="flex gap-4 text-sm">
-          <a href="/dashboard" className="font-medium text-slate-900">
-            Dashboard
-          </a>
-          <a href="/inventory" className="text-slate-600 hover:text-slate-900">
-            Inventory
-          </a>
-          <a href="/checkout" className="text-slate-600 hover:text-slate-900">
-            Checkout
-          </a>
-        </nav>
-      }
-    >
+    <PosShell activeNav="dashboard">
       <PageHeader
         title={`Welcome${user ? `, ${user.name}` : ""}`}
         description={tenant ? `${tenant.name} · ${tenant.plan} plan` : "Loading..."}
@@ -90,6 +75,6 @@ export default function DashboardPage() {
           </Card>
         </a>
       </div>
-    </AppShell>
+    </PosShell>
   );
 }

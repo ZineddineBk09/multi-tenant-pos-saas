@@ -1,18 +1,18 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
 import { ApiClientError, apiFetch } from "@pos/api-client";
 import type { Category, Product } from "@pos/types";
 import {
-  AppShell,
   Badge,
   Button,
+  ConfirmDialog,
   DataTable,
   Dialog,
   Input,
   Label,
   PageHeader,
+  PosShell,
   Select,
   Table,
   TableBody,
@@ -41,23 +41,30 @@ const emptyForm: ProductForm = {
 };
 
 export default function InventoryPage() {
-  const router = useRouter();
   const [products, setProducts] = useState<Product[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [adjustDialog, setAdjustDialog] = useState<Product | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
   const [form, setForm] = useState<ProductForm>(emptyForm);
   const [adjustDelta, setAdjustDelta] = useState(0);
   const [adjustReason, setAdjustReason] = useState("Manual adjustment");
   const [error, setError] = useState("");
 
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+
   const loadData = useCallback(async () => {
     const params = new URLSearchParams();
-    if (search) params.set("q", search);
+    if (debouncedSearch) params.set("q", debouncedSearch);
     if (categoryFilter) params.set("categoryId", categoryFilter);
 
     const [productsRes, categoriesRes] = await Promise.all([
@@ -68,7 +75,7 @@ export default function InventoryPage() {
     setProducts(productsRes.data);
     setCategories(categoriesRes.data);
     setLoading(false);
-  }, [search, categoryFilter]);
+  }, [debouncedSearch, categoryFilter]);
 
   useEffect(() => {
     loadData().catch((err) => {
@@ -134,10 +141,20 @@ export default function InventoryPage() {
     }
   }
 
-  async function handleDelete(id: string) {
-    if (!confirm("Delete this product?")) return;
-    await apiFetch(`/products/${id}`, { method: "DELETE" });
-    await loadData();
+  async function confirmDelete() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setError("");
+    try {
+      await apiFetch(`/products/${deleteTarget.id}`, { method: "DELETE" });
+      setDeleteTarget(null);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Delete failed");
+      setDeleteTarget(null);
+    } finally {
+      setDeleting(false);
+    }
   }
 
   async function handleAdjust(e: React.FormEvent) {
@@ -161,22 +178,7 @@ export default function InventoryPage() {
   }
 
   return (
-    <AppShell
-      title="Inventory"
-      nav={
-        <nav className="flex gap-4 text-sm">
-          <a href="/dashboard" className="text-slate-600 hover:text-slate-900">
-            Dashboard
-          </a>
-          <a href="/inventory" className="font-medium text-slate-900">
-            Inventory
-          </a>
-          <a href="/checkout" className="text-slate-600 hover:text-slate-900">
-            Checkout
-          </a>
-        </nav>
-      }
-    >
+    <PosShell title="Inventory" activeNav="inventory">
       <PageHeader
         title="Inventory Manager"
         description="Products, categories, and stock levels for your store"
@@ -250,7 +252,7 @@ export default function InventoryPage() {
                       <Button
                         size="sm"
                         variant="destructive"
-                        onClick={() => handleDelete(product.id)}
+                        onClick={() => setDeleteTarget(product)}
                       >
                         Delete
                       </Button>
@@ -340,6 +342,16 @@ export default function InventoryPage() {
           </Button>
         </form>
       </Dialog>
-    </AppShell>
+
+      <ConfirmDialog
+        open={!!deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={confirmDelete}
+        title="Delete Product"
+        description={`Are you sure you want to delete "${deleteTarget?.name ?? ""}"?`}
+        confirmLabel="Delete"
+        loading={deleting}
+      />
+    </PosShell>
   );
 }

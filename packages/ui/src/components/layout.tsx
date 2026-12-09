@@ -23,11 +23,15 @@ export function PageHeader({
 
 export function AppShell({
   title,
+  brandHref = "/dashboard",
   nav,
+  actions,
   children,
 }: {
   title: string;
+  brandHref?: string;
   nav?: React.ReactNode;
+  actions?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
@@ -35,15 +39,62 @@ export function AppShell({
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-4 sm:px-6">
           <div className="flex items-center gap-6">
-            <a href="/" className="text-lg font-bold text-slate-900">
+            <a href={brandHref} className="text-lg font-bold text-slate-900">
               {title}
             </a>
             {nav}
           </div>
+          {actions && <div className="flex items-center gap-3">{actions}</div>}
         </div>
       </header>
       <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6">{children}</main>
     </div>
+  );
+}
+
+const POS_NAV_ITEMS = [
+  { id: "dashboard", label: "Dashboard", href: "/dashboard" },
+  { id: "inventory", label: "Inventory", href: "/inventory" },
+  { id: "checkout", label: "Checkout", href: "/checkout" },
+] as const;
+
+export function PosShell({
+  title = "POS SaaS",
+  activeNav,
+  actions,
+  children,
+}: {
+  title?: string;
+  activeNav?: "dashboard" | "inventory" | "checkout";
+  actions?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <AppShell
+      title={title}
+      brandHref="/dashboard"
+      actions={actions}
+      nav={
+        <nav aria-label="Primary" className="flex gap-4 text-sm">
+          {POS_NAV_ITEMS.map((item) => (
+            <a
+              key={item.id}
+              href={item.href}
+              aria-current={activeNav === item.id ? "page" : undefined}
+              className={
+                activeNav === item.id
+                  ? "font-medium text-slate-900"
+                  : "text-slate-600 hover:text-slate-900"
+              }
+            >
+              {item.label}
+            </a>
+          ))}
+        </nav>
+      }
+    >
+      {children}
+    </AppShell>
   );
 }
 
