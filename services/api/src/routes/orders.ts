@@ -4,6 +4,7 @@ import { runWithTenant } from "../middleware/tenant-context.js";
 import { OrderService } from "../services/order.service.js";
 
 const createOrderSchema = z.object({
+  locationId: z.string().uuid().optional(),
   items: z
     .array(
       z.object({
@@ -36,6 +37,7 @@ export async function orderRoutes(app: FastifyInstance) {
         OrderService.createOrder(tx, {
           tenantId,
           cashierId,
+          locationId: body.locationId,
           items: body.items,
           idempotencyKey,
         }),

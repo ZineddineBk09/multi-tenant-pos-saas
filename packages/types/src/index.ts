@@ -2,6 +2,22 @@ export * from "./money.js";
 
 export type UserRole = "owner" | "manager" | "cashier";
 
+export type TenantStatus = "active" | "suspended";
+
+export type TenantPlan = "starter" | "pro" | "enterprise";
+
+export interface PlanLimits {
+  maxLocations: number;
+  maxProducts: number;
+  maxUsers: number;
+}
+
+export const PLAN_LIMITS: Record<string, PlanLimits> = {
+  starter: { maxLocations: 1, maxProducts: 100, maxUsers: 3 },
+  pro: { maxLocations: 10, maxProducts: 5000, maxUsers: 50 },
+  enterprise: { maxLocations: 100, maxProducts: 100000, maxUsers: 1000 },
+};
+
 export type OrderStatus = "pending" | "completed" | "cancelled";
 
 export interface Tenant {
@@ -9,7 +25,34 @@ export interface Tenant {
   slug: string;
   name: string;
   plan: string;
+  status: TenantStatus;
+  currency: string;
+  locale: string;
+  timezone: string;
+  taxRateBps: number;
+  taxInclusive: boolean;
+  receiptHeader: string | null;
+  receiptFooter: string | null;
   createdAt: string;
+}
+
+export interface Location {
+  id: string;
+  tenantId: string;
+  name: string;
+  code: string;
+  address: string | null;
+  isDefault: boolean;
+  createdAt: string;
+}
+
+export interface InventoryLevel {
+  id: string;
+  tenantId: string;
+  locationId: string;
+  productId: string;
+  stockQty: number;
+  updatedAt: string;
 }
 
 export interface User {
@@ -46,6 +89,7 @@ export interface Product {
 export interface InventoryMovement {
   id: string;
   tenantId: string;
+  locationId: string | null;
   productId: string;
   actorId: string | null;
   orderId: string | null;
@@ -67,6 +111,7 @@ export interface OrderItem {
 export interface Order {
   id: string;
   tenantId: string;
+  locationId: string | null;
   cashierId: string;
   status: OrderStatus;
   subtotal: string;

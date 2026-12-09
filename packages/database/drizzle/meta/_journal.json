@@ -43,6 +43,13 @@
       "when": 1796828788856,
       "tag": "0005_breezy_the_santerians",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796828886516,
+      "tag": "0006_black_electro",
+      "breakpoints": true
     }
   ]
 }

@@ -16,6 +16,7 @@ import {
 } from "drizzle-orm/pg-core";
 
 export const userRoleEnum = pgEnum("user_role", ["owner", "manager", "cashier"]);
+export const tenantStatusEnum = pgEnum("tenant_status", ["active", "suspended"]);
 export const orderStatusEnum = pgEnum("order_status", [
   "pending",
   "completed",
@@ -27,8 +28,35 @@ export const tenants = pgTable("tenants", {
   slug: text("slug").notNull().unique(),
   name: text("name").notNull(),
   plan: text("plan").notNull().default("starter"),
+  status: tenantStatusEnum("status").notNull().default("active"),
+  currency: text("currency").notNull().default("USD"),
+  locale: text("locale").notNull().default("en-US"),
+  timezone: text("timezone").notNull().default("UTC"),
+  taxRateBps: integer("tax_rate_bps").notNull().default(800),
+  taxInclusive: boolean("tax_inclusive").notNull().default(false),
+  receiptHeader: text("receipt_header"),
+  receiptFooter: text("receipt_footer"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const locations = pgTable(
+  "locations",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    code: text("code").notNull(),
+    address: text("address"),
+    isDefault: boolean("is_default").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("locations_tenant_code_idx").on(table.tenantId, table.code),
+    uniqueIndex("locations_tenant_id_id_idx").on(table.tenantId, table.id),
+  ],
+);
 
 export const users = pgTable(
   "users",
@@ -115,6 +143,42 @@ export const products = pgTable(
   ],
 );
 
+export const inventoryLevels = pgTable(
+  "inventory_levels",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    locationId: uuid("location_id")
+      .notNull()
+      .references(() => locations.id, { onDelete: "cascade" }),
+    productId: uuid("product_id")
+      .notNull()
+      .references(() => products.id, { onDelete: "cascade" }),
+    stockQty: integer("stock_qty").notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check("inventory_levels_stock_qty_non_negative", sql`${table.stockQty} >= 0`),
+    uniqueIndex("inventory_levels_tenant_loc_prod_idx").on(
+      table.tenantId,
+      table.locationId,
+      table.productId,
+    ),
+    foreignKey({
+      columns: [table.tenantId, table.locationId],
+      foreignColumns: [locations.tenantId, locations.id],
+      name: "inventory_levels_tenant_location_fk",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.tenantId, table.productId],
+      foreignColumns: [products.tenantId, products.id],
+      name: "inventory_levels_tenant_product_fk",
+    }).onDelete("cascade"),
+  ],
+);
+
 export const orders = pgTable(
   "orders",
   {
@@ -122,6 +186,7 @@ export const orders = pgTable(
     tenantId: uuid("tenant_id")
       .notNull()
       .references(() => tenants.id, { onDelete: "cascade" }),
+    locationId: uuid("location_id").references(() => locations.id),
     cashierId: uuid("cashier_id")
       .notNull()
       .references(() => users.id),
@@ -182,6 +247,7 @@ export const inventoryMovements = pgTable(
     tenantId: uuid("tenant_id")
       .notNull()
       .references(() => tenants.id, { onDelete: "cascade" }),
+    locationId: uuid("location_id").references(() => locations.id),
     productId: uuid("product_id")
       .notNull()
       .references(() => products.id, { onDelete: "cascade" }),

@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import jwt from "jsonwebtoken";
-import { and, eq, isNull, users, withTenantContext } from "@pos/database";
+import { and, db, eq, isNull, tenants, users, withTenantContext } from "@pos/database";
 import type { UserRole } from "@pos/types";
 
 export interface JwtPayload {
@@ -146,6 +146,17 @@ export async function authenticate(
     payload = verifyToken(token);
   } catch {
     reply.status(401).send({ error: "Invalid token" });
+    return;
+  }
+
+  const [tenant] = await db
+    .select({ status: tenants.status })
+    .from(tenants)
+    .where(eq(tenants.id, payload.tenantId))
+    .limit(1);
+
+  if (!tenant || tenant.status !== "active") {
+    reply.status(403).send({ error: "Tenant account is suspended" });
     return;
   }
 

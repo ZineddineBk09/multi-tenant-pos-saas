@@ -26,6 +26,7 @@ const createProductSchema = z.object({
   stockQty: z.number().int().min(0).default(0),
   lowStockThreshold: z.number().int().min(0).default(5),
   categoryId: z.string().uuid().nullable().optional(),
+  locationId: z.string().uuid().optional(),
 });
 
 const updateProductSchema = z
@@ -47,6 +48,7 @@ const createCategorySchema = z.object({
 
 const adjustStockSchema = z.object({
   productId: z.string().uuid(),
+  locationId: z.string().uuid().optional(),
   delta: z.number().int().refine((d) => d !== 0, "Delta cannot be zero"),
   reason: z.string().trim().min(1).max(200),
 });

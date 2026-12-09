@@ -31,7 +31,7 @@ export class AuthService {
       .where(eq(tenants.slug, input.tenantSlug))
       .limit(1);
 
-    if (!tenant) return null;
+    if (!tenant || tenant.status !== "active") return null;
 
     const user = await withTenantContext(tenant.id, async (tx) => {
       const [found] = await tx
@@ -84,7 +84,7 @@ export class AuthService {
       .where(eq(tenants.id, parsedRefresh.tenantId))
       .limit(1);
 
-    if (!tenant) return null;
+    if (!tenant || tenant.status !== "active") return null;
 
     const rotated = await withTenantContext(tenant.id, async (tx) => {
       const now = new Date();

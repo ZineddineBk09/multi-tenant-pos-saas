@@ -2,19 +2,30 @@ import {
   and,
   asc,
   categories,
+  db,
   type DbTransaction,
   eq,
   gte,
   ilike,
+  inventoryLevels,
   inventoryMovements,
   isNull,
   or,
   products,
   sql,
+  tenants,
 } from "@pos/database";
 import type { Category, Product } from "@pos/types";
-import { BadRequestError, ConflictError, escapeLike, InsufficientStockError, NotFoundError } from "../lib/errors.js";
+import {
+  BadRequestError,
+  ConflictError,
+  escapeLike,
+  ForbiddenError,
+  InsufficientStockError,
+  NotFoundError,
+} from "../lib/errors.js";
 import { mapCategory, mapProduct } from "../lib/mappers.js";
+import { getPlanLimits, TenantService } from "./tenant.service.js";
 
 export class ProductService {
   static async listProducts(
@@ -95,8 +106,28 @@ export class ProductService {
       stockQty: number;
       lowStockThreshold: number;
       categoryId?: string | null;
+      locationId?: string;
     },
   ): Promise<Product> {
+    const [tenant] = await db
+      .select({ plan: tenants.plan })
+      .from(tenants)
+      .where(eq(tenants.id, tenantId))
+      .limit(1);
+    if (!tenant) throw new NotFoundError("Tenant not found");
+
+    const limits = getPlanLimits(tenant.plan);
+    const [countRow] = await tx
+      .select({ count: sql<number>`count(*)::int` })
+      .from(products)
+      .where(isNull(products.archivedAt));
+
+    if ((countRow?.count ?? 0) >= limits.maxProducts) {
+      throw new ForbiddenError(
+        `Plan "${tenant.plan}" allows at most ${limits.maxProducts} active products.`,
+      );
+    }
+
     if (data.categoryId) {
       const [cat] = await tx
         .select({ id: categories.id })
@@ -121,9 +152,20 @@ export class ProductService {
 
     if (!product) throw new Error("Failed to create product");
 
+    const locationId =
+      data.locationId ?? (await TenantService.getDefaultLocation(tx, tenantId)).id;
+
+    await tx.insert(inventoryLevels).values({
+      tenantId,
+      locationId,
+      productId: product.id,
+      stockQty: data.stockQty,
+    });
+
     if (data.stockQty > 0) {
       await tx.insert(inventoryMovements).values({
         tenantId,
+        locationId,
         productId: product.id,
         actorId,
         delta: data.stockQty,
@@ -198,8 +240,11 @@ export class ProductService {
     tx: DbTransaction,
     tenantId: string,
     actorId: string,
-    input: { productId: string; delta: number; reason: string },
+    input: { productId: string; delta: number; reason: string; locationId?: string },
   ): Promise<Product> {
+    const locationId =
+      input.locationId ?? (await TenantService.getDefaultLocation(tx, tenantId)).id;
+
     const [updated] = await tx
       .update(products)
       .set({
@@ -227,8 +272,29 @@ export class ProductService {
       throw new InsufficientStockError("Insufficient stock");
     }
 
+    await tx
+      .insert(inventoryLevels)
+      .values({
+        tenantId,
+        locationId,
+        productId: input.productId,
+        stockQty: Math.max(0, updated.stockQty),
+      })
+      .onConflictDoUpdate({
+        target: [
+          inventoryLevels.tenantId,
+          inventoryLevels.locationId,
+          inventoryLevels.productId,
+        ],
+        set: {
+          stockQty: sql`GREATEST(0, ${inventoryLevels.stockQty} + ${input.delta})`,
+          updatedAt: new Date(),
+        },
+      });
+
     await tx.insert(inventoryMovements).values({
       tenantId,
+      locationId,
       productId: input.productId,
       actorId,
       delta: input.delta,

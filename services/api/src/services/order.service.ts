@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   and,
   asc,
+  db,
   type DbTransaction,
   eq,
   idempotencyKeys,
@@ -12,6 +13,7 @@ import {
   orders,
   products,
   sql,
+  tenants,
 } from "@pos/database";
 import {
   calculateTaxCents,
@@ -22,10 +24,12 @@ import {
 } from "@pos/types";
 import { ConflictError, InsufficientStockError, NotFoundError } from "../lib/errors.js";
 import { mapOrder } from "../lib/mappers.js";
+import { TenantService } from "./tenant.service.js";
 
 export interface CreateOrderInput {
   tenantId: string;
   cashierId: string;
+  locationId?: string;
   items: Array<{ productId: string; quantity: number }>;
   taxRateBps?: number;
   taxInclusive?: boolean;
@@ -37,9 +41,10 @@ export class OrderService {
     const requestHash = input.idempotencyKey
       ? createHash("sha256")
           .update(
-            JSON.stringify(
-              [...input.items].sort((a, b) => a.productId.localeCompare(b.productId)),
-            ),
+            JSON.stringify({
+              locationId: input.locationId ?? null,
+              items: [...input.items].sort((a, b) => a.productId.localeCompare(b.productId)),
+            }),
           )
           .digest("hex")
       : null;
@@ -59,6 +64,18 @@ export class OrderService {
         return existingKey.responseBody as Order;
       }
     }
+
+    const [tenantCfg] = await db
+      .select({
+        taxRateBps: tenants.taxRateBps,
+        taxInclusive: tenants.taxInclusive,
+      })
+      .from(tenants)
+      .where(eq(tenants.id, input.tenantId))
+      .limit(1);
+
+    const locationId =
+      input.locationId ?? (await TenantService.getDefaultLocation(tx, input.tenantId)).id;
 
     const aggregatedQty = new Map<string, number>();
     for (const item of input.items) {
@@ -109,8 +126,8 @@ export class OrderService {
       });
     }
 
-    const taxRateBps = input.taxRateBps ?? DEFAULT_TAX_RATE_BPS;
-    const taxInclusive = input.taxInclusive ?? false;
+    const taxRateBps = input.taxRateBps ?? tenantCfg?.taxRateBps ?? DEFAULT_TAX_RATE_BPS;
+    const taxInclusive = input.taxInclusive ?? tenantCfg?.taxInclusive ?? false;
     const taxCents = calculateTaxCents(subtotalCents, taxRateBps, taxInclusive);
     const netSubtotalCents = taxInclusive ? subtotalCents - taxCents : subtotalCents;
     const totalCents = taxInclusive ? subtotalCents : subtotalCents + taxCents;
@@ -119,6 +136,7 @@ export class OrderService {
       .insert(orders)
       .values({
         tenantId: input.tenantId,
+        locationId,
         cashierId: input.cashierId,
         status: "completed",
         subtotal: centsToDecimalString(netSubtotalCents),
@@ -159,9 +177,19 @@ export class OrderService {
       throw new InsufficientStockError("Insufficient stock for one or more items");
     }
 
+    await tx.execute(sql`
+      UPDATE inventory_levels AS il
+      SET stock_qty = GREATEST(0, il.stock_qty - v.qty),
+          updated_at = NOW()
+      FROM (VALUES ${valueTuples}) AS v(id, qty)
+      WHERE il.product_id = v.id
+        AND il.location_id = ${locationId}::uuid
+    `);
+
     await tx.insert(inventoryMovements).values(
       lineItems.map((item) => ({
         tenantId: input.tenantId,
+        locationId,
         productId: item.productId,
         actorId: input.cashierId,
         orderId: order.id,

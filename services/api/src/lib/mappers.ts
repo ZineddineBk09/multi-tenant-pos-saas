@@ -1,6 +1,7 @@
-import type { Category, Order, Product, Tenant, User } from "@pos/types";
+import type { Category, Location, Order, Product, Tenant, User } from "@pos/types";
 import type {
   categories as categoriesTable,
+  locations as locationsTable,
   orders as ordersTable,
   products as productsTable,
   tenants as tenantsTable,
@@ -8,6 +9,7 @@ import type {
 } from "@pos/database";
 
 type DbTenant = typeof tenantsTable.$inferSelect;
+type DbLocation = typeof locationsTable.$inferSelect;
 type DbUser = typeof usersTable.$inferSelect;
 type DbCategory = typeof categoriesTable.$inferSelect;
 type DbProduct = typeof productsTable.$inferSelect;
@@ -19,6 +21,26 @@ export function mapTenant(row: DbTenant): Tenant {
     slug: row.slug,
     name: row.name,
     plan: row.plan,
+    status: row.status,
+    currency: row.currency,
+    locale: row.locale,
+    timezone: row.timezone,
+    taxRateBps: row.taxRateBps,
+    taxInclusive: row.taxInclusive,
+    receiptHeader: row.receiptHeader,
+    receiptFooter: row.receiptFooter,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+export function mapLocation(row: DbLocation): Location {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    name: row.name,
+    code: row.code,
+    address: row.address,
+    isDefault: row.isDefault,
     createdAt: row.createdAt.toISOString(),
   };
 }
@@ -67,6 +89,7 @@ export function mapOrder(row: DbOrder): Order {
   return {
     id: row.id,
     tenantId: row.tenantId,
+    locationId: row.locationId,
     cashierId: row.cashierId,
     status: row.status,
     subtotal: row.subtotal,

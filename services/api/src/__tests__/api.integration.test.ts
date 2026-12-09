@@ -549,4 +549,104 @@ describe("POS API integration: RLS, RBAC, Auth & Inventory Concurrency", () => {
     });
     expect(reuseSku.statusCode).toBe(201);
   });
+
+  it("supports tenant tax settings, multi-location stock transfers, and plan quota enforcement", async () => {
+    const loginA = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: `owner-${suffix}@a.test`,
+        password: "test-pass-1234",
+        tenantSlug: tenantASlug,
+      },
+    });
+    const cookiesA = extractCookies(loginA.cookies);
+
+    // Update tenant A taxRateBps to 1000 (10%)
+    const patchSettings = await app.inject({
+      method: "PATCH",
+      url: "/settings",
+      cookies: cookiesA,
+      payload: { taxRateBps: 1000, currency: "EUR" },
+    });
+    expect(patchSettings.statusCode).toBe(200);
+    expect(patchSettings.json().tenant.taxRateBps).toBe(1000);
+
+    // Create a second location on pro tenant A
+    const locRes = await app.inject({
+      method: "POST",
+      url: "/locations",
+      cookies: cookiesA,
+      payload: { name: "Warehouse North", code: "WH-N" },
+    });
+    expect(locRes.statusCode).toBe(201);
+    const northLocId = locRes.json().id;
+
+    const locsRes = await app.inject({
+      method: "GET",
+      url: "/locations",
+      cookies: cookiesA,
+    });
+    const mainLoc = locsRes.json().data.find((l: { isDefault: boolean }) => l.isDefault);
+    expect(mainLoc).toBeTruthy();
+
+    // Create product with 10 units in default location and transfer 4 to Warehouse North
+    const pRes = await app.inject({
+      method: "POST",
+      url: "/products",
+      cookies: cookiesA,
+      payload: {
+        name: "Transferable Item",
+        sku: `TRF-${suffix}`,
+        price: "20.00",
+        stockQty: 10,
+      },
+    });
+    expect(pRes.statusCode).toBe(201);
+    const prodId = pRes.json().id;
+
+    const trfRes = await app.inject({
+      method: "POST",
+      url: "/inventory/transfer",
+      cookies: cookiesA,
+      payload: {
+        fromLocationId: mainLoc.id,
+        toLocationId: northLocId,
+        productId: prodId,
+        quantity: 4,
+      },
+    });
+    expect(trfRes.statusCode).toBe(200);
+    expect(trfRes.json()).toEqual({ fromStockQty: 6, toStockQty: 4 });
+
+    // Order placed on Tenant A applies configured 10% tax (20.00 -> 2.00 tax -> 22.00 total)
+    const ordRes = await app.inject({
+      method: "POST",
+      url: "/orders",
+      cookies: cookiesA,
+      payload: { items: [{ productId: prodId, quantity: 1 }] },
+    });
+    expect(ordRes.statusCode).toBe(201);
+    expect(ordRes.json().tax).toBe("2.00");
+    expect(ordRes.json().total).toBe("22.00");
+
+    // Starter tenant B cannot add a 2nd location (quota = 1)
+    const loginB = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: `owner-${suffix}@b.test`,
+        password: "test-pass-1234",
+        tenantSlug: tenantBSlug,
+      },
+    });
+    const cookiesB = extractCookies(loginB.cookies);
+    const blockedLoc = await app.inject({
+      method: "POST",
+      url: "/locations",
+      cookies: cookiesB,
+      payload: { name: "Extra Branch", code: "BR-2" },
+    });
+    expect(blockedLoc.statusCode).toBe(403);
+  });
 });
