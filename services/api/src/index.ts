@@ -1,9 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
 import rateLimit from "@fastify/rate-limit";
 import Fastify from "fastify";
-import { assertRlsEnforced } from "@pos/database";
+import { assertRlsEnforced, checkDbHealth, closeDb } from "@pos/database";
 import { authenticate, validateAuthConfig } from "./lib/auth.js";
 import { globalErrorHandler } from "./lib/errors.js";
 import { authRoutes } from "./routes/auth.js";
@@ -22,7 +23,31 @@ const CORS_ORIGIN = process.env.CORS_ORIGIN ?? "http://localhost:3000";
 async function buildApp() {
   validateAuthConfig();
 
-  const app = Fastify({ logger: true });
+  const app = Fastify({
+    logger: {
+      level: process.env.LOG_LEVEL ?? "info",
+      redact: {
+        paths: [
+          "req.headers.authorization",
+          "req.headers.cookie",
+          "res.headers['set-cookie']",
+          "*.password",
+          "*.passwordHash",
+        ],
+        censor: "[REDACTED]",
+      },
+    },
+    genReqId: (req) => {
+      const headerId = req.headers["x-request-id"];
+      return typeof headerId === "string" && headerId.length > 0 && headerId.length <= 128
+        ? headerId
+        : randomUUID();
+    },
+  });
+
+  app.addHook("onSend", async (request, reply) => {
+    reply.header("x-request-id", request.id);
+  });
 
   app.setErrorHandler(globalErrorHandler);
   app.decorate("authenticate", authenticate);
@@ -41,6 +66,15 @@ async function buildApp() {
   });
 
   app.get("/health", async () => ({ status: "ok" }));
+  app.get("/health/live", async () => ({ status: "ok" }));
+  app.get("/health/ready", async (_request, reply) => {
+    try {
+      await checkDbHealth();
+      return { status: "ready", db: "ok" };
+    } catch {
+      return reply.status(503).send({ status: "degraded", db: "unavailable" });
+    }
+  });
 
   await app.register(authRoutes);
   await app.register(productRoutes);
@@ -52,8 +86,27 @@ async function buildApp() {
 async function main() {
   await assertRlsEnforced();
   const app = await buildApp();
+
+  let shuttingDown = false;
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    app.log.info({ signal }, "Shutting down gracefully...");
+    try {
+      await app.close();
+      await closeDb();
+      process.exit(0);
+    } catch (err) {
+      app.log.error({ err }, "Error during graceful shutdown");
+      process.exit(1);
+    }
+  };
+
+  process.on("SIGINT", () => void shutdown("SIGINT"));
+  process.on("SIGTERM", () => void shutdown("SIGTERM"));
+
   await app.listen({ port: PORT, host: "0.0.0.0" });
-  console.log(`API listening on http://localhost:${PORT}`);
+  app.log.info(`API listening on http://localhost:${PORT}`);
 }
 
 const isEntrypoint = process.argv[1]

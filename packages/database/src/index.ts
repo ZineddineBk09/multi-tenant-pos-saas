@@ -1,4 +1,4 @@
-export { db, client } from "./client.js";
+export { db, client, checkDbHealth } from "./client.js";
 export * from "./schema/index.js";
 export {
   assertRlsEnforced,

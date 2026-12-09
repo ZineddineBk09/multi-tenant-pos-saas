@@ -401,5 +401,17 @@ describe("POS API integration: RLS, RBAC, Auth & Inventory Concurrency", () => {
     expect(wildcardSearch.statusCode).toBe(200);
     expect(wildcardSearch.json().data).toHaveLength(0);
     expect(wildcardSearch.json().total).toBe(0);
+
+    const liveRes = await app.inject({
+      method: "GET",
+      url: "/health/live",
+      headers: { "x-request-id": "trace-123" },
+    });
+    expect(liveRes.statusCode).toBe(200);
+    expect(liveRes.headers["x-request-id"]).toBe("trace-123");
+
+    const readyRes = await app.inject({ method: "GET", url: "/health/ready" });
+    expect(readyRes.statusCode).toBe(200);
+    expect(readyRes.json()).toEqual({ status: "ready", db: "ok" });
   });
 });
