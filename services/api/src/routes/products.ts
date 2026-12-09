@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { and, categories, eq, ilike, or, products } from "@pos/database";
+import { and, categories, eq, gte, ilike, inventoryMovements, or, products, sql } from "@pos/database";
 import { z } from "zod";
 import { requireRole } from "../lib/auth.js";
 import { mapCategory, mapProduct } from "../lib/mappers.js";
@@ -232,26 +232,28 @@ export async function productRoutes(app: FastifyInstance) {
       const { productId, delta, reason } = parsed.data;
 
       const result = await runWithTenant(request, reply, async (tx) => {
-        const { inventoryMovements } = await import("@pos/database");
-
-        const [product] = await tx
-          .select()
-          .from(products)
-          .where(eq(products.id, productId))
-          .limit(1);
-
-        if (!product) return null;
-
-        const newQty = product.stockQty + delta;
-        if (newQty < 0) {
-          throw new Error("Insufficient stock");
-        }
-
         const [updated] = await tx
           .update(products)
-          .set({ stockQty: newQty, updatedAt: new Date() })
-          .where(eq(products.id, productId))
+          .set({
+            stockQty: sql`${products.stockQty} + ${delta}`,
+            updatedAt: new Date(),
+          })
+          .where(
+            delta < 0
+              ? and(eq(products.id, productId), gte(products.stockQty, -delta))
+              : eq(products.id, productId),
+          )
           .returning();
+
+        if (!updated) {
+          const [existing] = await tx
+            .select({ id: products.id })
+            .from(products)
+            .where(eq(products.id, productId))
+            .limit(1);
+          if (!existing) return { status: "not_found" as const };
+          return { status: "insufficient_stock" as const };
+        }
 
         await tx.insert(inventoryMovements).values({
           tenantId,
@@ -260,15 +262,18 @@ export async function productRoutes(app: FastifyInstance) {
           reason,
         });
 
-        return updated ? mapProduct(updated) : null;
+        return { status: "ok" as const, product: mapProduct(updated) };
       });
 
-      if (!result) {
+      if (!result || result.status === "not_found") {
         if (reply.sent) return;
         return reply.status(404).send({ error: "Product not found" });
       }
+      if (result.status === "insufficient_stock") {
+        return reply.status(409).send({ error: "Insufficient stock" });
+      }
 
-      return result;
+      return result.product;
     },
   );
 }

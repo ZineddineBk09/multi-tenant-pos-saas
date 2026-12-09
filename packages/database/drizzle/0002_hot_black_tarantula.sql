@@ -1,0 +1,1 @@
+ALTER TABLE "products" ADD CONSTRAINT "products_stock_qty_non_negative" CHECK ("products"."stock_qty" >= 0);
