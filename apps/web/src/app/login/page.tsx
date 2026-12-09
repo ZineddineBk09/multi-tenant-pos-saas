@@ -3,22 +3,39 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { apiFetch, setToken } from "@pos/api-client";
-import type { AuthResponse, Tenant } from "@pos/types";
-import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label, Select } from "@pos/ui";
+import type { AuthResponse } from "@pos/types";
+import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@pos/ui";
+
+function resolveTenantSlugFromHost(hostname: string): string | null {
+  if (hostname === "localhost" || hostname === "127.0.0.1" || /^\d+\.\d+\.\d+\.\d+$/.test(hostname)) {
+    return null;
+  }
+  const parts = hostname.split(".");
+  if (parts.length >= 3 && parts[0] && parts[0] !== "www" && parts[0] !== "app") {
+    return parts[0];
+  }
+  return null;
+}
 
 export default function LoginPage() {
   const router = useRouter();
-  const [tenants, setTenants] = useState<Tenant[]>([]);
-  const [email, setEmail] = useState("owner@acme.demo");
-  const [password, setPassword] = useState("demo1234");
-  const [tenantSlug, setTenantSlug] = useState("acme-retail");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [tenantSlug, setTenantSlug] = useState("");
+  const [hostLockedTenant, setHostLockedTenant] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    apiFetch<{ data: Tenant[] }>("/tenants")
-      .then((res) => setTenants(res.data))
-      .catch(() => {});
+    const detected = resolveTenantSlugFromHost(window.location.hostname);
+    if (detected) {
+      setTenantSlug(detected);
+      setHostLockedTenant(true);
+    } else if (process.env.NODE_ENV !== "production") {
+      setTenantSlug("acme-retail");
+      setEmail("owner@acme.demo");
+      setPassword("demo1234");
+    }
   }, []);
 
   async function handleSubmit(e: React.FormEvent) {
@@ -49,24 +66,15 @@ export default function LoginPage() {
         <CardContent>
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
-              <Label htmlFor="tenant">Store</Label>
-              <Select
+              <Label htmlFor="tenant">Store Slug</Label>
+              <Input
                 id="tenant"
                 value={tenantSlug}
                 onChange={(e) => setTenantSlug(e.target.value)}
-              >
-                {tenants.map((t) => (
-                  <option key={t.id} value={t.slug}>
-                    {t.name}
-                  </option>
-                ))}
-                {tenants.length === 0 && (
-                  <>
-                    <option value="acme-retail">Acme Retail</option>
-                    <option value="corner-cafe">Corner Cafe</option>
-                  </>
-                )}
-              </Select>
+                placeholder="e.g. acme-retail"
+                readOnly={hostLockedTenant}
+                required
+              />
             </div>
             <div>
               <Label htmlFor="email">Email</Label>
@@ -93,9 +101,11 @@ export default function LoginPage() {
               {loading ? "Signing in..." : "Sign in"}
             </Button>
           </form>
-          <p className="mt-4 text-center text-xs text-slate-500">
-            Demo: owner@acme.demo / demo1234
-          </p>
+          {process.env.NODE_ENV !== "production" && (
+            <p className="mt-4 text-center text-xs text-slate-500">
+              Demo: acme-retail · owner@acme.demo / demo1234
+            </p>
+          )}
         </CardContent>
       </Card>
     </div>

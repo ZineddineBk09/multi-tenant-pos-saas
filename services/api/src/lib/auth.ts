@@ -42,3 +42,22 @@ export async function authenticate(
     reply.status(401).send({ error: "Invalid token" });
   }
 }
+
+export function requireRole(...allowedRoles: UserRole[]) {
+  return async function checkRole(
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<void> {
+    if (!request.user) {
+      reply.status(401).send({ error: "Unauthorized" });
+      return;
+    }
+
+    if (!allowedRoles.includes(request.user.role)) {
+      reply.status(403).send({
+        error: "Forbidden",
+        details: `Requires one of roles: ${allowedRoles.join(", ")}`,
+      });
+    }
+  };
+}

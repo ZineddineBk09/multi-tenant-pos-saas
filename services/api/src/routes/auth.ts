@@ -12,11 +12,6 @@ const loginSchema = z.object({
 });
 
 export async function authRoutes(app: FastifyInstance) {
-  app.get("/tenants", async () => {
-    const rows = await db.select().from(tenants);
-    return { data: rows.map(mapTenant) };
-  });
-
   app.post("/auth/login", async (request, reply) => {
     const parsed = loginSchema.safeParse(request.body);
     if (!parsed.success) {

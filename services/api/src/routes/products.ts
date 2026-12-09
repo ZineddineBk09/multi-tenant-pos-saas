@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { and, categories, eq, ilike, or, products } from "@pos/database";
 import { z } from "zod";
+import { requireRole } from "../lib/auth.js";
 import { mapCategory, mapProduct } from "../lib/mappers.js";
 import { runWithTenant } from "../middleware/tenant-context.js";
 
@@ -105,7 +106,7 @@ export async function productRoutes(app: FastifyInstance) {
 
   app.post(
     "/products",
-    { preHandler: [app.authenticate] },
+    { preHandler: [app.authenticate, requireRole("owner", "manager")] },
     async (request, reply) => {
       const parsed = createProductSchema.safeParse(request.body);
       if (!parsed.success) {
@@ -138,7 +139,7 @@ export async function productRoutes(app: FastifyInstance) {
 
   app.patch(
     "/products/:id",
-    { preHandler: [app.authenticate] },
+    { preHandler: [app.authenticate, requireRole("owner", "manager")] },
     async (request, reply) => {
       const { id } = request.params as { id: string };
       const parsed = updateProductSchema.safeParse(request.body);
@@ -163,7 +164,7 @@ export async function productRoutes(app: FastifyInstance) {
 
   app.delete(
     "/products/:id",
-    { preHandler: [app.authenticate] },
+    { preHandler: [app.authenticate, requireRole("owner", "manager")] },
     async (request, reply) => {
       const { id } = request.params as { id: string };
 
@@ -196,7 +197,7 @@ export async function productRoutes(app: FastifyInstance) {
 
   app.post(
     "/categories",
-    { preHandler: [app.authenticate] },
+    { preHandler: [app.authenticate, requireRole("owner", "manager")] },
     async (request, reply) => {
       const parsed = createCategorySchema.safeParse(request.body);
       if (!parsed.success) {
@@ -220,7 +221,7 @@ export async function productRoutes(app: FastifyInstance) {
 
   app.post(
     "/inventory/adjust",
-    { preHandler: [app.authenticate] },
+    { preHandler: [app.authenticate, requireRole("owner", "manager")] },
     async (request, reply) => {
       const parsed = adjustStockSchema.safeParse(request.body);
       if (!parsed.success) {

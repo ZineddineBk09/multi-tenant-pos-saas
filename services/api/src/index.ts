@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import cors from "@fastify/cors";
 import Fastify from "fastify";
 import { authenticate } from "./lib/auth.js";
@@ -44,9 +45,15 @@ async function main() {
   console.log(`API listening on http://localhost:${PORT}`);
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+const isEntrypoint = process.argv[1]
+  ? import.meta.url === pathToFileURL(process.argv[1]).href
+  : false;
+
+if (isEntrypoint) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
 
 export { buildApp };
