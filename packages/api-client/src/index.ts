@@ -1,22 +1,7 @@
 import type { ApiError } from "@pos/types";
 
-const TOKEN_KEY = "pos_auth_token";
-
 export function getApiUrl(): string {
-  return process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
-}
-
-export function getToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem(TOKEN_KEY);
-}
-
-export function setToken(token: string): void {
-  localStorage.setItem(TOKEN_KEY, token);
-}
-
-export function clearToken(): void {
-  localStorage.removeItem(TOKEN_KEY);
+  return process.env.NEXT_PUBLIC_API_URL ?? "/api";
 }
 
 export class ApiClientError extends Error {
@@ -30,24 +15,53 @@ export class ApiClientError extends Error {
   }
 }
 
+let inFlightRefresh: Promise<boolean> | null = null;
+
+async function tryRefreshSession(): Promise<boolean> {
+  if (inFlightRefresh) return inFlightRefresh;
+
+  inFlightRefresh = fetch(`${getApiUrl()}/auth/refresh`, {
+    method: "POST",
+    credentials: "include",
+  })
+    .then((res) => res.ok)
+    .catch(() => false)
+    .finally(() => {
+      inFlightRefresh = null;
+    });
+
+  return inFlightRefresh;
+}
+
 export async function apiFetch<T>(
   path: string,
   options: RequestInit = {},
 ): Promise<T> {
-  const token = getToken();
   const headers: Record<string, string> = {
-    "Content-Type": "application/json",
+    ...(options.body ? { "Content-Type": "application/json" } : {}),
     ...(options.headers as Record<string, string>),
   };
 
-  if (token) {
-    headers.Authorization = `Bearer ${token}`;
-  }
+  const execute = () =>
+    fetch(`${getApiUrl()}${path}`, {
+      ...options,
+      credentials: "include",
+      headers,
+    });
 
-  const response = await fetch(`${getApiUrl()}${path}`, {
-    ...options,
-    headers,
-  });
+  let response = await execute();
+
+  const isAuthEndpoint =
+    path.startsWith("/auth/login") ||
+    path.startsWith("/auth/refresh") ||
+    path.startsWith("/auth/logout");
+
+  if (response.status === 401 && !isAuthEndpoint) {
+    const refreshed = await tryRefreshSession();
+    if (refreshed) {
+      response = await execute();
+    }
+  }
 
   if (!response.ok) {
     const body = (await response.json().catch(() => ({}))) as ApiError;
@@ -56,4 +70,11 @@ export async function apiFetch<T>(
 
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
+}
+
+export async function logout(allSessions = false): Promise<void> {
+  await apiFetch<void>("/auth/logout", {
+    method: "POST",
+    body: JSON.stringify({ allSessions }),
+  });
 }

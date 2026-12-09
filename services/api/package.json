@@ -11,7 +11,9 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@fastify/cookie": "^11.1.5",
     "@fastify/cors": "^11.0.1",
+    "@fastify/rate-limit": "^11.3.0",
     "@pos/database": "workspace:*",
     "@pos/types": "workspace:*",
     "bcryptjs": "^3.0.2",

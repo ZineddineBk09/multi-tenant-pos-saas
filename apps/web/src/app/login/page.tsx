@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { apiFetch, setToken } from "@pos/api-client";
+import { apiFetch } from "@pos/api-client";
 import type { AuthResponse } from "@pos/types";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@pos/ui";
 
@@ -44,11 +44,10 @@ export default function LoginPage() {
     setLoading(true);
 
     try {
-      const res = await apiFetch<AuthResponse>("/auth/login", {
+      await apiFetch<AuthResponse>("/auth/login", {
         method: "POST",
         body: JSON.stringify({ email, password, tenantSlug }),
       });
-      setToken(res.token);
       router.push("/dashboard");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed");

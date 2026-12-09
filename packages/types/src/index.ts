@@ -72,7 +72,6 @@ export interface Order {
 }
 
 export interface AuthResponse {
-  token: string;
   user: User;
   tenant: Tenant;
 }

@@ -74,6 +74,19 @@ CREATE POLICY inventory_movements_update ON inventory_movements FOR UPDATE
 CREATE POLICY inventory_movements_delete ON inventory_movements FOR DELETE
   USING (tenant_id = current_setting('app.current_tenant_id', true)::uuid);
 
+-- Refresh tokens
+ALTER TABLE refresh_tokens ENABLE ROW LEVEL SECURITY;
+ALTER TABLE refresh_tokens FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY refresh_tokens_select ON refresh_tokens FOR SELECT
+  USING (tenant_id = current_setting('app.current_tenant_id', true)::uuid);
+CREATE POLICY refresh_tokens_insert ON refresh_tokens FOR INSERT
+  WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true)::uuid);
+CREATE POLICY refresh_tokens_update ON refresh_tokens FOR UPDATE
+  USING (tenant_id = current_setting('app.current_tenant_id', true)::uuid);
+CREATE POLICY refresh_tokens_delete ON refresh_tokens FOR DELETE
+  USING (tenant_id = current_setting('app.current_tenant_id', true)::uuid);
+
 -- Unique constraints per tenant
 CREATE UNIQUE INDEX IF NOT EXISTS users_tenant_email_idx ON users (tenant_id, email);
 CREATE UNIQUE INDEX IF NOT EXISTS products_tenant_sku_idx ON products (tenant_id, sku);

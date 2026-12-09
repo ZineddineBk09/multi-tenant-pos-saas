@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { apiFetch, getToken } from "@pos/api-client";
+import { ApiClientError, apiFetch } from "@pos/api-client";
 import type { Category, Product } from "@pos/types";
 import {
   AppShell,
@@ -71,12 +71,15 @@ export default function InventoryPage() {
   }, [search, categoryFilter]);
 
   useEffect(() => {
-    if (!getToken()) {
-      window.location.href = "/login";
-      return;
-    }
-    loadData().catch(() => router.push("/login"));
-  }, [loadData, router]);
+    loadData().catch((err) => {
+      if (err instanceof ApiClientError && err.status === 401) {
+        window.location.href = "/login";
+        return;
+      }
+      setError(err instanceof Error ? err.message : "Failed to load inventory");
+      setLoading(false);
+    });
+  }, [loadData]);
 
   function openCreate() {
     setEditing(null);

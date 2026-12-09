@@ -1,7 +1,9 @@
 import { pathToFileURL } from "node:url";
+import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
+import rateLimit from "@fastify/rate-limit";
 import Fastify from "fastify";
-import { authenticate } from "./lib/auth.js";
+import { authenticate, validateAuthConfig } from "./lib/auth.js";
 import { authRoutes } from "./routes/auth.js";
 import { orderRoutes } from "./routes/orders.js";
 import { productRoutes } from "./routes/products.js";
@@ -16,9 +18,14 @@ const PORT = Number(process.env.PORT ?? 4000);
 const CORS_ORIGIN = process.env.CORS_ORIGIN ?? "http://localhost:3000";
 
 async function buildApp() {
+  validateAuthConfig();
+
   const app = Fastify({ logger: true });
 
   app.decorate("authenticate", authenticate);
+
+  await app.register(cookie);
+  await app.register(rateLimit, { global: false });
 
   await app.register(cors, {
     origin: [

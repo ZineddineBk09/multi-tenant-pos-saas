@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { apiFetch, clearToken, getToken } from "@pos/api-client";
+import { apiFetch, logout } from "@pos/api-client";
 import type { Tenant, User } from "@pos/types";
 import {
   AppShell,
@@ -21,11 +21,6 @@ export default function DashboardPage() {
   const [tenant, setTenant] = useState<Tenant | null>(null);
 
   useEffect(() => {
-    if (!getToken()) {
-      router.push("/login");
-      return;
-    }
-
     apiFetch<{ user: User; tenant: Tenant }>("/auth/me")
       .then((res) => {
         setUser(res.user);
@@ -34,8 +29,8 @@ export default function DashboardPage() {
       .catch(() => router.push("/login"));
   }, [router]);
 
-  function handleLogout() {
-    clearToken();
+  async function handleLogout() {
+    await logout().catch(() => {});
     router.push("/login");
   }
 

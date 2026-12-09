@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { apiFetch, getToken } from "@pos/api-client";
+import { ApiClientError, apiFetch } from "@pos/api-client";
 import type { Order, Product } from "@pos/types";
 import {
   AppShell,
@@ -33,9 +33,11 @@ export default function CheckoutPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (!getToken()) {
-      window.location.href = "/login";
-    }
+    apiFetch("/auth/me").catch((err) => {
+      if (err instanceof ApiClientError && err.status === 401) {
+        window.location.href = "/login";
+      }
+    });
   }, []);
 
   useEffect(() => {
