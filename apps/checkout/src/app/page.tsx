@@ -2,7 +2,14 @@
 
 import { useEffect, useState } from "react";
 import { ApiClientError, apiFetch } from "@pos/api-client";
-import type { Order, Product } from "@pos/types";
+import {
+  calculateTaxCents,
+  centsToDecimalString,
+  DEFAULT_TAX_RATE_BPS,
+  type Order,
+  parsePriceToCents,
+  type Product,
+} from "@pos/types";
 import {
   Badge,
   Button,
@@ -19,8 +26,6 @@ interface CartItem {
   product: Product;
   quantity: number;
 }
-
-const TAX_RATE = 0.08;
 
 export default function CheckoutPage() {
   const [search, setSearch] = useState("");
@@ -81,12 +86,12 @@ export default function CheckoutPage() {
     );
   }
 
-  const subtotal = cart.reduce(
-    (sum, item) => sum + parseFloat(item.product.price) * item.quantity,
+  const subtotalCents = cart.reduce(
+    (sum, item) => sum + parsePriceToCents(item.product.price) * item.quantity,
     0,
   );
-  const tax = Math.round(subtotal * TAX_RATE * 100) / 100;
-  const total = Math.round((subtotal + tax) * 100) / 100;
+  const taxCents = calculateTaxCents(subtotalCents, DEFAULT_TAX_RATE_BPS);
+  const totalCents = subtotalCents + taxCents;
 
   async function completeSale() {
     if (cart.length === 0) return;
@@ -129,7 +134,7 @@ export default function CheckoutPage() {
                     <span>
                       {item.productName} × {item.quantity}
                     </span>
-                    <span>${(parseFloat(item.unitPrice) * item.quantity).toFixed(2)}</span>
+                    <span>${centsToDecimalString(parsePriceToCents(item.unitPrice) * item.quantity)}</span>
                   </div>
                 ))}
               </div>
@@ -233,15 +238,15 @@ export default function CheckoutPage() {
                   <div className="space-y-1 border-t border-slate-200 pt-4 text-sm">
                     <div className="flex justify-between">
                       <span>Subtotal</span>
-                      <span>${subtotal.toFixed(2)}</span>
+                      <span>${centsToDecimalString(subtotalCents)}</span>
                     </div>
                     <div className="flex justify-between">
                       <span>Tax (8%)</span>
-                      <span>${tax.toFixed(2)}</span>
+                      <span>${centsToDecimalString(taxCents)}</span>
                     </div>
                     <div className="flex justify-between text-lg font-bold">
                       <span>Total</span>
-                      <span>${total.toFixed(2)}</span>
+                      <span>${centsToDecimalString(totalCents)}</span>
                     </div>
                   </div>
 
