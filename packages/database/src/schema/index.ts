@@ -71,6 +71,7 @@ export const users = pgTable(
       .references(() => tenants.id, { onDelete: "cascade" }),
     email: text("email").notNull(),
     passwordHash: text("password_hash").notNull(),
+    pinHash: text("pin_hash"),
     name: text("name").notNull(),
     role: userRoleEnum("role").notNull().default("cashier"),
     isActive: boolean("is_active").notNull().default(true),

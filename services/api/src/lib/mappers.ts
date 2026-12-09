@@ -74,6 +74,8 @@ export function mapUser(row: DbUser): User {
     email: row.email,
     name: row.name,
     role: row.role,
+    isActive: row.isActive,
+    hasPin: Boolean(row.pinHash),
     createdAt: row.createdAt.toISOString(),
   };
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { apiFetch } from "@pos/api-client";
 import type { AuthResponse } from "@pos/types";
@@ -105,6 +106,12 @@ export default function LoginPage() {
               Demo: acme-retail · owner@acme.demo / demo1234
             </p>
           )}
+          <p className="mt-3 text-center text-xs text-slate-500">
+            New business?{" "}
+            <Link href="/register" className="font-medium text-slate-900 underline">
+              Create a store
+            </Link>
+          </p>
         </CardContent>
       </Card>
     </div>

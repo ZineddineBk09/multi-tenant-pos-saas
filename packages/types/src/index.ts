@@ -70,6 +70,8 @@ export interface User {
   email: string;
   name: string;
   role: UserRole;
+  isActive: boolean;
+  hasPin: boolean;
   createdAt: string;
 }
 
@@ -188,6 +190,27 @@ export interface Order {
   items?: OrderItem[];
   payments?: Payment[];
   refunds?: Refund[];
+}
+
+export interface AnalyticsSummary {
+  todayRevenueCents: number;
+  todayOrderCount: number;
+  todayAvgTicketCents: number;
+  totalRevenueCents: number;
+  totalOrderCount: number;
+  lowStockProducts: Array<{
+    id: string;
+    name: string;
+    sku: string;
+    stockQty: number;
+    lowStockThreshold: number;
+  }>;
+  topProducts: Array<{
+    productId: string;
+    productName: string;
+    unitsSold: number;
+    revenueCents: number;
+  }>;
 }
 
 export interface AuthResponse {

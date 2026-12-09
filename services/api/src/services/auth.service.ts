@@ -4,7 +4,9 @@ import {
   db,
   eq,
   gt,
+  isNotNull,
   isNull,
+  locations,
   refreshTokens,
   sql,
   tenants,
@@ -17,9 +19,155 @@ import {
   parseRefreshToken,
   signToken,
 } from "../lib/auth.js";
+import { ConflictError } from "../lib/errors.js";
 import { mapTenant, mapUser } from "../lib/mappers.js";
 
 export class AuthService {
+  static async register(input: {
+    storeName: string;
+    tenantSlug: string;
+    ownerName: string;
+    email: string;
+    password: string;
+    currency?: string;
+    timezone?: string;
+    taxRateBps?: number;
+  }): Promise<{ auth: AuthResponse; accessToken: string; refreshToken: string }> {
+    const slug = input.tenantSlug.toLowerCase();
+    const [existingTenant] = await db
+      .select({ id: tenants.id })
+      .from(tenants)
+      .where(eq(tenants.slug, slug))
+      .limit(1);
+
+    if (existingTenant) {
+      throw new ConflictError("Store slug is already taken");
+    }
+
+    const passwordHash = await bcrypt.hash(input.password, 10);
+
+    const [tenant] = await db
+      .insert(tenants)
+      .values({
+        slug,
+        name: input.storeName,
+        plan: "starter",
+        currency: input.currency ?? "USD",
+        timezone: input.timezone ?? "UTC",
+        taxRateBps: input.taxRateBps ?? 800,
+      })
+      .returning();
+
+    if (!tenant) throw new Error("Failed to create store");
+
+    const owner = await withTenantContext(tenant.id, async (tx) => {
+      await tx.insert(locations).values({
+        tenantId: tenant.id,
+        name: "Main Store",
+        code: "MAIN",
+        isDefault: true,
+      });
+
+      const [createdUser] = await tx
+        .insert(users)
+        .values({
+          tenantId: tenant.id,
+          email: input.email.toLowerCase(),
+          passwordHash,
+          name: input.ownerName,
+          role: "owner",
+        })
+        .returning();
+
+      if (!createdUser) throw new Error("Failed to create owner user");
+      return createdUser;
+    });
+
+    const accessToken = signToken({
+      userId: owner.id,
+      tenantId: tenant.id,
+      role: owner.role,
+      email: owner.email,
+      tokenVersion: owner.tokenVersion,
+    });
+
+    const refresh = generateRefreshToken(tenant.id);
+    await withTenantContext(tenant.id, async (tx) => {
+      await tx.insert(refreshTokens).values({
+        tenantId: tenant.id,
+        userId: owner.id,
+        tokenHash: refresh.tokenHash,
+        expiresAt: refresh.expiresAt,
+      });
+    });
+
+    return {
+      auth: { user: mapUser(owner), tenant: mapTenant(tenant) },
+      accessToken,
+      refreshToken: refresh.rawToken,
+    };
+  }
+
+  static async switchByPin(
+    tenantId: string,
+    pin: string,
+  ): Promise<{ auth: AuthResponse; accessToken: string; refreshToken: string } | null> {
+    const [tenant] = await db
+      .select()
+      .from(tenants)
+      .where(eq(tenants.id, tenantId))
+      .limit(1);
+
+    if (!tenant || tenant.status !== "active") return null;
+
+    const candidates = await withTenantContext(tenant.id, async (tx) =>
+      tx
+        .select()
+        .from(users)
+        .where(
+          and(
+            eq(users.isActive, true),
+            isNull(users.disabledAt),
+            isNotNull(users.pinHash),
+          ),
+        ),
+    );
+
+    let matched: (typeof candidates)[number] | null = null;
+    for (const candidate of candidates) {
+      if (candidate.pinHash && (await bcrypt.compare(pin, candidate.pinHash))) {
+        matched = candidate;
+        break;
+      }
+    }
+
+    if (!matched) return null;
+
+    const accessToken = signToken({
+      userId: matched.id,
+      tenantId: tenant.id,
+      role: matched.role,
+      email: matched.email,
+      tokenVersion: matched.tokenVersion,
+    });
+
+    const refresh = generateRefreshToken(tenant.id);
+    await withTenantContext(tenant.id, async (tx) => {
+      await tx.insert(refreshTokens).values({
+        tenantId: tenant.id,
+        userId: matched.id,
+        tokenHash: refresh.tokenHash,
+        expiresAt: refresh.expiresAt,
+      });
+    });
+
+    return {
+      auth: { user: mapUser(matched), tenant: mapTenant(tenant) },
+      accessToken,
+      refreshToken: refresh.rawToken,
+    };
+  }
+
   static async login(input: {
     email: string;
     password: string;

@@ -967,4 +967,109 @@ describe("POS API integration: RLS, RBAC, Auth & Inventory Concurrency", () => {
     });
     expect(custList.json().data[0].loyaltyPoints).toBe(12);
   });
+
+  it("supports self-serve tenant signup, staff CRUD with PIN switching, user deactivation, and analytics", async () => {
+    const newSlug = `signup-${suffix}`;
+    const regRes = await app.inject({
+      method: "POST",
+      url: "/auth/register",
+      payload: {
+        storeName: "Signup Store",
+        tenantSlug: newSlug,
+        ownerName: "Sam Founder",
+        email: `sam-${suffix}@signup.test`,
+        password: "strong-password-123",
+        currency: "USD",
+        taxRateBps: 500,
+      },
+    });
+    expect(regRes.statusCode).toBe(201);
+    const createdTenantId = regRes.json().tenant.id;
+
+    try {
+      const ownerCookies = extractCookies(regRes.cookies);
+
+      // Add a cashier with a 4-digit PIN
+      const addCashier = await app.inject({
+        method: "POST",
+        url: "/users",
+        cookies: ownerCookies,
+        payload: {
+          name: "Nina Cashier",
+          email: `nina-${suffix}@signup.test`,
+          password: "cashier-password-123",
+          role: "cashier",
+          pin: "4321",
+        },
+      });
+      expect(addCashier.statusCode).toBe(201);
+      expect(addCashier.json().hasPin).toBe(true);
+      const ninaId = addCashier.json().id;
+
+      // Switch operator via PIN -> active session becomes Nina (cashier)
+      const switchRes = await app.inject({
+        method: "POST",
+        url: "/auth/pin-switch",
+        cookies: ownerCookies,
+        payload: { pin: "4321" },
+      });
+      expect(switchRes.statusCode).toBe(200);
+      expect(switchRes.json().user.id).toBe(ninaId);
+      expect(switchRes.json().user.role).toBe("cashier");
+      const ninaCookies = extractCookies(switchRes.cookies);
+
+      // Owner deactivates Nina -> Nina's session is immediately rejected (401)
+      const deactivateRes = await app.inject({
+        method: "PATCH",
+        url: `/users/${ninaId}`,
+        cookies: ownerCookies,
+        payload: { isActive: false },
+      });
+      expect(deactivateRes.statusCode).toBe(200);
+
+      const ninaMe = await app.inject({
+        method: "GET",
+        url: "/auth/me",
+        cookies: ninaCookies,
+      });
+      expect(ninaMe.statusCode).toBe(401);
+
+      // Create a product & sale on the new tenant, then check /analytics/summary
+      const prodRes = await app.inject({
+        method: "POST",
+        url: "/products",
+        cookies: ownerCookies,
+        payload: {
+          name: "Espresso Shot",
+          sku: `ESP-${suffix}`,
+          price: "4.00",
+          stockQty: 3,
+          lowStockThreshold: 5,
+        },
+      });
+      expect(prodRes.statusCode).toBe(201);
+
+      const saleRes = await app.inject({
+        method: "POST",
+        url: "/orders",
+        cookies: ownerCookies,
+        payload: { items: [{ productId: prodRes.json().id, quantity: 2 }] },
+      });
+      expect(saleRes.statusCode).toBe(201);
+
+      const analyticsRes = await app.inject({
+        method: "GET",
+        url: "/analytics/summary",
+        cookies: ownerCookies,
+      });
+      expect(analyticsRes.statusCode).toBe(200);
+      const summary = analyticsRes.json();
+      expect(summary.todayOrderCount).toBe(1);
+      expect(summary.todayRevenueCents).toBe(840); // $8.00 + 5% tax ($0.40) = $8.40
+      expect(summary.lowStockProducts).toHaveLength(1);
+      expect(summary.topProducts[0].unitsSold).toBe(2);
+    } finally {
+      await db.delete(tenants).where(eq(tenants.id, createdTenantId));
+    }
+  });
 });
