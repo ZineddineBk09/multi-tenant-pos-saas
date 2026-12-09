@@ -39,3 +39,15 @@ jobs:
       - run: pnpm --filter @pos/database db:generate
       - run: pnpm db:migrate
       - run: pnpm --filter @pos/api build
+      - name: Smoke test compiled API entrypoint
+        run: |
+          node services/api/dist/index.js &
+          API_PID=$!
+          trap "kill $API_PID || true" EXIT
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:4000/health; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
