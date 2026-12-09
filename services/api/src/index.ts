@@ -18,7 +18,26 @@ declare module "fastify" {
 }
 
 const PORT = Number(process.env.PORT ?? 4000);
-const CORS_ORIGIN = process.env.CORS_ORIGIN ?? "http://localhost:3000";
+
+function getAllowedCorsOrigins(): string[] | false {
+  const configured = (process.env.CORS_ORIGIN ?? "")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
+  if (process.env.NODE_ENV === "production") {
+    return configured.length > 0 ? configured : false;
+  }
+
+  return Array.from(
+    new Set([
+      ...configured,
+      "http://localhost:3000",
+      "http://localhost:3001",
+      "http://localhost:3002",
+    ]),
+  );
+}
 
 async function buildApp() {
   validateAuthConfig();
@@ -56,12 +75,7 @@ async function buildApp() {
   await app.register(rateLimit, { global: false });
 
   await app.register(cors, {
-    origin: [
-      CORS_ORIGIN,
-      "http://localhost:3000",
-      "http://localhost:3001",
-      "http://localhost:3002",
-    ],
+    origin: getAllowedCorsOrigins(),
     credentials: true,
   });
 

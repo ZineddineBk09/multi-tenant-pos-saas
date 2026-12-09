@@ -413,5 +413,36 @@ describe("POS API integration: RLS, RBAC, Auth & Inventory Concurrency", () => {
     const readyRes = await app.inject({ method: "GET", url: "/health/ready" });
     expect(readyRes.statusCode).toBe(200);
     expect(readyRes.json()).toEqual({ status: "ready", db: "ok" });
+
+    // In production mode, localhost origins are not allowed unless explicitly configured
+    const prevEnv = process.env.NODE_ENV;
+    const prevSecret = process.env.JWT_SECRET;
+    const prevCors = process.env.CORS_ORIGIN;
+    process.env.NODE_ENV = "production";
+    process.env.JWT_SECRET = "prod-test-secret-minimum-32-characters-long";
+    process.env.CORS_ORIGIN = "https://pos.example.com";
+    const prodApp = await buildApp();
+    const blockedCors = await prodApp.inject({
+      method: "OPTIONS",
+      url: "/health/live",
+      headers: {
+        origin: "http://localhost:3000",
+        "access-control-request-method": "GET",
+      },
+    });
+    expect(blockedCors.headers["access-control-allow-origin"]).toBeUndefined();
+    const allowedCors = await prodApp.inject({
+      method: "OPTIONS",
+      url: "/health/live",
+      headers: {
+        origin: "https://pos.example.com",
+        "access-control-request-method": "GET",
+      },
+    });
+    expect(allowedCors.headers["access-control-allow-origin"]).toBe("https://pos.example.com");
+    await prodApp.close();
+    process.env.NODE_ENV = prevEnv;
+    process.env.JWT_SECRET = prevSecret;
+    process.env.CORS_ORIGIN = prevCors;
   });
 });

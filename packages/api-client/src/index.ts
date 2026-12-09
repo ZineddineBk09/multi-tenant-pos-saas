@@ -15,6 +15,22 @@ export class ApiClientError extends Error {
   }
 }
 
+let onUnauthorizedHandler: (() => void) | null = null;
+
+export function setOnUnauthorized(handler: (() => void) | null): void {
+  onUnauthorizedHandler = handler;
+}
+
+function handleUnauthorized(): void {
+  if (onUnauthorizedHandler) {
+    onUnauthorizedHandler();
+    return;
+  }
+  if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
+    window.location.assign("/login");
+  }
+}
+
 let inFlightRefresh: Promise<boolean> | null = null;
 
 async function tryRefreshSession(): Promise<boolean> {
@@ -60,6 +76,9 @@ export async function apiFetch<T>(
     const refreshed = await tryRefreshSession();
     if (refreshed) {
       response = await execute();
+    }
+    if (response.status === 401) {
+      handleUnauthorized();
     }
   }
 
