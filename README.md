@@ -5,6 +5,9 @@
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Netlify-00C7B7?logo=netlify&logoColor=white)](https://pos-saas-demo.netlify.app)
+
+> **Live Interactive Demo:** [https://pos-saas-demo.netlify.app](https://pos-saas-demo.netlify.app) — pre-loaded with demo stores (`acme-retail` and `corner-cafe`, password `demo1234`, browser-persisted sandbox).
 
 A production-style **multi-tenant POS platform** built to showcase full-stack architecture: **Next.js Multi-Zones microfrontends**, a **Node.js API gateway**, and **PostgreSQL row-level security** for tenant isolation — all in a **pnpm + Turborepo** monorepo with **independent CI/CD** per deployable unit.
 
@@ -736,6 +739,8 @@ flowchart TB
 4. Run migrations against production: `pnpm db:migrate && pnpm db:seed` (seed optional).
 
 ### Netlify Free Demo Mode (Zero Backend)
+
+Live demo deployment: [https://pos-saas-demo.netlify.app](https://pos-saas-demo.netlify.app) (proxying [Inventory](https://pos-saas-inventory.netlify.app) and [Checkout](https://pos-saas-checkout.netlify.app) Multi-Zones).
 
 To host an interactive portfolio demo on **Netlify Free** without deploying Fastify or PostgreSQL:
 
