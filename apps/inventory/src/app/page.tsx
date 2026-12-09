@@ -1,7 +1,13 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ApiClientError, apiFetch, getApiUrl } from "@pos/api-client";
+import {
+  ApiClientError,
+  apiFetch,
+  downloadDemoProductsCsv,
+  getApiUrl,
+  isDemoMode,
+} from "@pos/api-client";
 import { formatCurrency, type Category, type Product, type Tenant } from "@pos/types";
 import {
   Badge,
@@ -269,9 +275,15 @@ export default function InventoryPage() {
             <Button variant="outline" onClick={() => setImportDialogOpen(true)}>
               Import CSV
             </Button>
-            <a href={`${getApiUrl()}/products/export.csv`}>
-              <Button variant="outline">Export CSV</Button>
-            </a>
+            {isDemoMode() ? (
+              <Button variant="outline" onClick={() => downloadDemoProductsCsv()}>
+                Export CSV
+              </Button>
+            ) : (
+              <a href={`${getApiUrl()}/products/export.csv`}>
+                <Button variant="outline">Export CSV</Button>
+              </a>
+            )}
             <Button onClick={openCreate}>Add Product</Button>
           </>
         }

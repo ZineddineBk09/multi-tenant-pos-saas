@@ -1,7 +1,33 @@
 import type { ApiError } from "@pos/types";
+import {
+  DemoApiError,
+  buildDemoProductsCsv,
+  handleDemoFetch,
+  resetDemoData,
+} from "./demo-store.js";
+
+export { buildDemoProductsCsv, resetDemoData };
+
+export function isDemoMode(): boolean {
+  return process.env.NEXT_PUBLIC_DEMO_MODE === "true";
+}
 
 export function getApiUrl(): string {
   return process.env.NEXT_PUBLIC_API_URL ?? "/api";
+}
+
+export function downloadDemoProductsCsv(filename = "products.csv"): void {
+  const csv = buildDemoProductsCsv();
+  if (typeof window === "undefined") return;
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.setAttribute("download", filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 }
 
 export class ApiClientError extends Error {
@@ -53,6 +79,25 @@ export async function apiFetch<T>(
   path: string,
   options: RequestInit = {},
 ): Promise<T> {
+  const isAuthEndpoint =
+    path.startsWith("/auth/login") ||
+    path.startsWith("/auth/refresh") ||
+    path.startsWith("/auth/logout");
+
+  if (isDemoMode()) {
+    try {
+      return await handleDemoFetch<T>(path, options);
+    } catch (err) {
+      if (err instanceof DemoApiError) {
+        if (err.status === 401 && !isAuthEndpoint) {
+          handleUnauthorized();
+        }
+        throw new ApiClientError(err.message, err.status, err.details);
+      }
+      throw err;
+    }
+  }
+
   const headers: Record<string, string> = {
     ...(options.body ? { "Content-Type": "application/json" } : {}),
     ...(options.headers as Record<string, string>),
@@ -66,11 +111,6 @@ export async function apiFetch<T>(
     });
 
   let response = await execute();
-
-  const isAuthEndpoint =
-    path.startsWith("/auth/login") ||
-    path.startsWith("/auth/refresh") ||
-    path.startsWith("/auth/logout");
 
   if (response.status === 401 && !isAuthEndpoint) {
     const refreshed = await tryRefreshSession();

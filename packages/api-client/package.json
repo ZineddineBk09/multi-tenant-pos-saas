@@ -13,7 +13,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "tsc"
+    "build": "tsc",
+    "test": "node --test tests/demo-store.test.mjs"
   },
   "dependencies": {
     "@pos/types": "workspace:*"

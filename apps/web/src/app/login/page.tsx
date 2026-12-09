@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { apiFetch } from "@pos/api-client";
+import { apiFetch, isDemoMode } from "@pos/api-client";
 import type { AuthResponse } from "@pos/types";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@pos/ui";
 
@@ -32,7 +32,7 @@ export default function LoginPage() {
     if (detected) {
       setTenantSlug(detected);
       setHostLockedTenant(true);
-    } else if (process.env.NODE_ENV !== "production") {
+    } else if (isDemoMode() || process.env.NODE_ENV !== "production") {
       setTenantSlug("acme-retail");
       setEmail("owner@acme.demo");
       setPassword("demo1234");
@@ -101,10 +101,35 @@ export default function LoginPage() {
               {loading ? "Signing in..." : "Sign in"}
             </Button>
           </form>
-          {process.env.NODE_ENV !== "production" && (
-            <p className="mt-4 text-center text-xs text-slate-500">
-              Demo: acme-retail · owner@acme.demo / demo1234
-            </p>
+          {(isDemoMode() || process.env.NODE_ENV !== "production") && (
+            <div className="mt-4 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+              <p className="font-medium text-slate-800">
+                {isDemoMode() ? "Interactive Demo Accounts (password: demo1234)" : "Demo Accounts"}
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { label: "Acme Owner", slug: "acme-retail", email: "owner@acme.demo" },
+                  { label: "Acme Cashier", slug: "acme-retail", email: "cashier@acme.demo" },
+                  { label: "Corner Cafe", slug: "corner-cafe", email: "owner@cafe.demo" },
+                ].map((preset) => (
+                  <button
+                    key={preset.email}
+                    type="button"
+                    onClick={() => {
+                      if (!hostLockedTenant) setTenantSlug(preset.slug);
+                      setEmail(preset.email);
+                      setPassword("demo1234");
+                    }}
+                    className="rounded border border-slate-300 bg-white px-2 py-1 text-slate-700 hover:bg-slate-100"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Register PINs on Acme: Owner <code>1234</code> · Manager <code>2345</code> · Cashier <code>5678</code>
+              </p>
+            </div>
           )}
           <p className="mt-3 text-center text-xs text-slate-500">
             New business?{" "}

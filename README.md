@@ -716,6 +716,7 @@ curl -s -X POST http://localhost:4000/auth/login \
 | `CHECKOUT_URL` | Host | Checkout zone rewrite target |
 | `API_URL` | Host | Server-side `/api/*` rewrite target |
 | `NEXT_PUBLIC_API_URL` | All frontends | Browser API base path (`/api` via host proxy recommended) |
+| `NEXT_PUBLIC_DEMO_MODE` | All frontends | Set to `"true"` for serverless browser-only Netlify demo (`localStorage`) |
 
 ### Production topology
 
@@ -733,6 +734,19 @@ flowchart TB
 2. Deploy **API** to Railway, Render, or Fly.io with managed Postgres.
 3. Deploy **host** with `INVENTORY_URL`, `CHECKOUT_URL`, and `NEXT_PUBLIC_API_URL` set.
 4. Run migrations against production: `pnpm db:migrate && pnpm db:seed` (seed optional).
+
+### Netlify Free Demo Mode (Zero Backend)
+
+To host an interactive portfolio demo on **Netlify Free** without deploying Fastify or PostgreSQL:
+
+1. Create **3 Netlify sites** from this repository (base directory `/`):
+   - **Inventory site:** Package directory `apps/inventory` (uses [apps/inventory/netlify.toml](apps/inventory/netlify.toml))
+   - **Checkout site:** Package directory `apps/checkout` (uses [apps/checkout/netlify.toml](apps/checkout/netlify.toml))
+   - **Host site:** Package directory `apps/web` (uses [apps/web/netlify.toml](apps/web/netlify.toml))
+2. Set `NEXT_PUBLIC_DEMO_MODE=true` on **all 3 Netlify sites**.
+3. Set `INVENTORY_URL` and `CHECKOUT_URL` on the **Host (`apps/web`)** site to the Netlify URLs of the Inventory and Checkout sites, then trigger a redeploy.
+
+When enabled, `@pos/api-client` serves seeded multi-tenant data (`acme-retail` and `corner-cafe`), enforces RBAC/stock/idempotency rules, and persists state in `localStorage` per browser, with a **Reset Demo** control on `/dashboard`.
 
 ---
 

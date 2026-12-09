@@ -4,6 +4,13 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
+      "env": [
+        "NEXT_PUBLIC_DEMO_MODE",
+        "NEXT_PUBLIC_API_URL",
+        "INVENTORY_URL",
+        "CHECKOUT_URL",
+        "API_URL"
+      ],
       "outputs": [".next/**", "!.next/cache/**", "dist/**"]
     },
     "dev": {

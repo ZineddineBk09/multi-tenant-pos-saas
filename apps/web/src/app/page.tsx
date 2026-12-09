@@ -17,7 +17,9 @@ export default function HomePage() {
           <span className="text-xl font-bold text-slate-900">POS SaaS</span>
           <div className="flex gap-3">
             <Link href="/login">
-              <Button variant="outline">Sign in</Button>
+              <Button variant="outline">
+                {process.env.NEXT_PUBLIC_DEMO_MODE === "true" ? "Launch Demo" : "Sign in"}
+              </Button>
             </Link>
             <Link href="/dashboard">
               <Button>Dashboard</Button>

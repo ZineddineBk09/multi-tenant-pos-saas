@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { apiFetch, logout } from "@pos/api-client";
+import { apiFetch, isDemoMode, logout, resetDemoData } from "@pos/api-client";
 import {
   formatCurrency,
   type AnalyticsSummary,
@@ -177,6 +177,18 @@ export default function DashboardPage() {
           {user?.role === "owner" && (
             <Button size="sm" variant="outline" onClick={() => setSettingsDialogOpen(true)}>
               Store Settings
+            </Button>
+          )}
+          {isDemoMode() && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                resetDemoData();
+                router.push("/login");
+              }}
+            >
+              Reset Demo
             </Button>
           )}
           <Button size="sm" variant="outline" onClick={handleLogout}>
