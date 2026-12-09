@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   and,
   asc,
+  cashShifts,
   db,
   type DbTransaction,
   eq,
@@ -11,6 +12,7 @@ import {
   isNull,
   orderItems,
   orders,
+  payments,
   products,
   sql,
   tenants,
@@ -21,16 +23,31 @@ import {
   DEFAULT_TAX_RATE_BPS,
   type Order,
   parsePriceToCents,
+  type PaymentMethod,
 } from "@pos/types";
-import { ConflictError, InsufficientStockError, NotFoundError } from "../lib/errors.js";
-import { mapOrder } from "../lib/mappers.js";
+import {
+  BadRequestError,
+  ConflictError,
+  InsufficientStockError,
+  NotFoundError,
+} from "../lib/errors.js";
+import { mapOrder, mapPayment } from "../lib/mappers.js";
 import { TenantService } from "./tenant.service.js";
+
+export interface PaymentInput {
+  method: PaymentMethod;
+  amountCents: number;
+  tenderedCents?: number;
+  externalRef?: string;
+}
 
 export interface CreateOrderInput {
   tenantId: string;
   cashierId: string;
   locationId?: string;
+  shiftId?: string;
   items: Array<{ productId: string; quantity: number }>;
+  payments?: PaymentInput[];
   taxRateBps?: number;
   taxInclusive?: boolean;
   idempotencyKey?: string;
@@ -43,7 +60,9 @@ export class OrderService {
           .update(
             JSON.stringify({
               locationId: input.locationId ?? null,
+              shiftId: input.shiftId ?? null,
               items: [...input.items].sort((a, b) => a.productId.localeCompare(b.productId)),
+              payments: input.payments ?? null,
             }),
           )
           .digest("hex")
@@ -76,6 +95,31 @@ export class OrderService {
 
     const locationId =
       input.locationId ?? (await TenantService.getDefaultLocation(tx, input.tenantId)).id;
+
+    let resolvedShiftId: string | null = input.shiftId ?? null;
+    if (resolvedShiftId) {
+      const [shift] = await tx
+        .select({ id: cashShifts.id, status: cashShifts.status })
+        .from(cashShifts)
+        .where(eq(cashShifts.id, resolvedShiftId))
+        .limit(1);
+      if (!shift || shift.status !== "open") {
+        throw new BadRequestError("Provided shiftId is not an open shift");
+      }
+    } else {
+      const [openShift] = await tx
+        .select({ id: cashShifts.id })
+        .from(cashShifts)
+        .where(
+          and(
+            eq(cashShifts.locationId, locationId),
+            eq(cashShifts.cashierId, input.cashierId),
+            eq(cashShifts.status, "open"),
+          ),
+        )
+        .limit(1);
+      resolvedShiftId = openShift?.id ?? null;
+    }
 
     const aggregatedQty = new Map<string, number>();
     for (const item of input.items) {
@@ -132,11 +176,46 @@ export class OrderService {
     const netSubtotalCents = taxInclusive ? subtotalCents - taxCents : subtotalCents;
     const totalCents = taxInclusive ? subtotalCents : subtotalCents + taxCents;
 
+    const requestedPayments: PaymentInput[] = input.payments?.length
+      ? input.payments
+      : [{ method: "cash", amountCents: totalCents, tenderedCents: totalCents }];
+
+    const paymentSum = requestedPayments.reduce((sum, p) => sum + p.amountCents, 0);
+    if (paymentSum !== totalCents) {
+      throw new BadRequestError(
+        `Payment total (${paymentSum} cents) does not match order total (${totalCents} cents)`,
+      );
+    }
+
+    const normalizedPayments = requestedPayments.map((p) => {
+      if (p.method === "cash") {
+        const tendered = p.tenderedCents ?? p.amountCents;
+        if (tendered < p.amountCents) {
+          throw new BadRequestError("Cash tendered must be >= payment amount");
+        }
+        return {
+          method: p.method,
+          amountCents: p.amountCents,
+          tenderedCents: tendered,
+          changeCents: tendered - p.amountCents,
+          externalRef: p.externalRef ?? null,
+        };
+      }
+      return {
+        method: p.method,
+        amountCents: p.amountCents,
+        tenderedCents: null,
+        changeCents: 0,
+        externalRef: p.externalRef ?? null,
+      };
+    });
+
     const [order] = await tx
       .insert(orders)
       .values({
         tenantId: input.tenantId,
         locationId,
+        shiftId: resolvedShiftId,
         cashierId: input.cashierId,
         status: "completed",
         subtotal: centsToDecimalString(netSubtotalCents),
@@ -157,6 +236,22 @@ export class OrderService {
         productName: item.productName,
       })),
     );
+
+    const insertedPayments = await tx
+      .insert(payments)
+      .values(
+        normalizedPayments.map((p) => ({
+          tenantId: input.tenantId,
+          orderId: order.id,
+          shiftId: resolvedShiftId,
+          method: p.method,
+          amountCents: p.amountCents,
+          tenderedCents: p.tenderedCents,
+          changeCents: p.changeCents,
+          externalRef: p.externalRef,
+        })),
+      )
+      .returning();
 
     const valueTuples = sql.join(
       lineItems.map((item) => sql`(${item.productId}::uuid, ${item.quantity}::int)`),
@@ -214,6 +309,7 @@ export class OrderService {
         unitPrice: item.unitPrice,
         productName: item.productName,
       })),
+      payments: insertedPayments.map(mapPayment),
     };
 
     if (input.idempotencyKey && requestHash) {
@@ -233,10 +329,10 @@ export class OrderService {
     const [order] = await tx.select().from(orders).where(eq(orders.id, id)).limit(1);
     if (!order) return null;
 
-    const items = await tx
-      .select()
-      .from(orderItems)
-      .where(eq(orderItems.orderId, id));
+    const [items, orderPayments] = await Promise.all([
+      tx.select().from(orderItems).where(eq(orderItems.orderId, id)),
+      tx.select().from(payments).where(eq(payments.orderId, id)),
+    ]);
 
     return {
       ...mapOrder(order),
@@ -249,6 +345,7 @@ export class OrderService {
         unitPrice: item.unitPrice,
         productName: item.productName,
       })),
+      payments: orderPayments.map(mapPayment),
     };
   }
 }

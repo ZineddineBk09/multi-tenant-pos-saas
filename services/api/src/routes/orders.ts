@@ -3,8 +3,16 @@ import { z } from "zod";
 import { runWithTenant } from "../middleware/tenant-context.js";
 import { OrderService } from "../services/order.service.js";
 
+const paymentInputSchema = z.object({
+  method: z.enum(["cash", "card", "other"]),
+  amountCents: z.number().int().min(1),
+  tenderedCents: z.number().int().min(0).optional(),
+  externalRef: z.string().trim().max(120).optional(),
+});
+
 const createOrderSchema = z.object({
   locationId: z.string().uuid().optional(),
+  shiftId: z.string().uuid().optional(),
   items: z
     .array(
       z.object({
@@ -13,6 +21,7 @@ const createOrderSchema = z.object({
       }),
     )
     .min(1),
+  payments: z.array(paymentInputSchema).min(1).max(10).optional(),
 });
 
 const orderIdParamsSchema = z.object({
@@ -38,7 +47,9 @@ export async function orderRoutes(app: FastifyInstance) {
           tenantId,
           cashierId,
           locationId: body.locationId,
+          shiftId: body.shiftId,
           items: body.items,
+          payments: body.payments,
           idempotencyKey,
         }),
       );

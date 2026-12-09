@@ -22,6 +22,8 @@ export const orderStatusEnum = pgEnum("order_status", [
   "completed",
   "cancelled",
 ]);
+export const paymentMethodEnum = pgEnum("payment_method", ["cash", "card", "other"]);
+export const shiftStatusEnum = pgEnum("shift_status", ["open", "closed"]);
 
 export const tenants = pgTable("tenants", {
   id: uuid("id").defaultRandom().primaryKey(),
@@ -179,6 +181,36 @@ export const inventoryLevels = pgTable(
   ],
 );
 
+export const cashShifts = pgTable(
+  "cash_shifts",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    locationId: uuid("location_id")
+      .notNull()
+      .references(() => locations.id),
+    cashierId: uuid("cashier_id")
+      .notNull()
+      .references(() => users.id),
+    status: shiftStatusEnum("status").notNull().default("open"),
+    openingFloatCents: integer("opening_float_cents").notNull().default(0),
+    expectedCashCents: integer("expected_cash_cents"),
+    countedCashCents: integer("counted_cash_cents"),
+    varianceCents: integer("variance_cents"),
+    notes: text("notes"),
+    openedAt: timestamp("opened_at", { withTimezone: true }).notNull().defaultNow(),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("cash_shifts_open_cashier_loc_idx")
+      .on(table.tenantId, table.locationId, table.cashierId)
+      .where(sql`${table.status} = 'open'`),
+    index("cash_shifts_tenant_opened_at_idx").on(table.tenantId, table.openedAt),
+  ],
+);
+
 export const orders = pgTable(
   "orders",
   {
@@ -187,6 +219,7 @@ export const orders = pgTable(
       .notNull()
       .references(() => tenants.id, { onDelete: "cascade" }),
     locationId: uuid("location_id").references(() => locations.id),
+    shiftId: uuid("shift_id").references(() => cashShifts.id),
     cashierId: uuid("cashier_id")
       .notNull()
       .references(() => users.id),
@@ -237,6 +270,35 @@ export const orderItems = pgTable(
       foreignColumns: [products.tenantId, products.id],
       name: "order_items_tenant_product_fk",
     }),
+  ],
+);
+
+export const payments = pgTable(
+  "payments",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    orderId: uuid("order_id")
+      .notNull()
+      .references(() => orders.id, { onDelete: "cascade" }),
+    shiftId: uuid("shift_id").references(() => cashShifts.id),
+    method: paymentMethodEnum("method").notNull(),
+    amountCents: integer("amount_cents").notNull(),
+    tenderedCents: integer("tendered_cents"),
+    changeCents: integer("change_cents").notNull().default(0),
+    externalRef: text("external_ref"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("payments_order_id_idx").on(table.orderId),
+    index("payments_tenant_shift_idx").on(table.tenantId, table.shiftId),
+    foreignKey({
+      columns: [table.tenantId, table.orderId],
+      foreignColumns: [orders.tenantId, orders.id],
+      name: "payments_tenant_order_fk",
+    }).onDelete("cascade"),
   ],
 );
 

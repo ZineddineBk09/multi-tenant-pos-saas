@@ -649,4 +649,105 @@ describe("POS API integration: RLS, RBAC, Auth & Inventory Concurrency", () => {
     });
     expect(blockedLoc.statusCode).toBe(403);
   });
+
+  it("supports split-tender payments, change calculation, and cash shift reconciliation", async () => {
+    const loginCashier = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: `cashier-${suffix}@a.test`,
+        password: "test-pass-1234",
+        tenantSlug: tenantASlug,
+      },
+    });
+    const cashierCookies = extractCookies(loginCashier.cookies);
+
+    const loginOwner = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: `owner-${suffix}@a.test`,
+        password: "test-pass-1234",
+        tenantSlug: tenantASlug,
+      },
+    });
+    const ownerCookies = extractCookies(loginOwner.cookies);
+
+    // Open cash shift with $100.00 (10000 cents) float
+    const openRes = await app.inject({
+      method: "POST",
+      url: "/shifts/open",
+      cookies: cashierCookies,
+      payload: { openingFloatCents: 10000 },
+    });
+    expect(openRes.statusCode).toBe(201);
+    const shiftId = openRes.json().id;
+
+    // Duplicate open shift is rejected with 409
+    const dupShift = await app.inject({
+      method: "POST",
+      url: "/shifts/open",
+      cookies: cashierCookies,
+      payload: { openingFloatCents: 5000 },
+    });
+    expect(dupShift.statusCode).toBe(409);
+
+    // Create a $10.00 product -> total is $11.00 (1100 cents) under Tenant A's 10% tax
+    const prodRes = await app.inject({
+      method: "POST",
+      url: "/products",
+      cookies: ownerCookies,
+      payload: {
+        name: "Shift Item",
+        sku: `SHF-${suffix}`,
+        price: "10.00",
+        stockQty: 5,
+      },
+    });
+    expect(prodRes.statusCode).toBe(201);
+    const prodId = prodRes.json().id;
+
+    // Mismatched payment total is rejected with 400
+    const badPay = await app.inject({
+      method: "POST",
+      url: "/orders",
+      cookies: cashierCookies,
+      payload: {
+        items: [{ productId: prodId, quantity: 1 }],
+        payments: [{ method: "cash", amountCents: 500, tenderedCents: 500 }],
+      },
+    });
+    expect(badPay.statusCode).toBe(400);
+
+    // Split tender: 600 cents cash (tendered 1000 -> 400 change) + 500 cents card
+    const splitOrder = await app.inject({
+      method: "POST",
+      url: "/orders",
+      cookies: cashierCookies,
+      payload: {
+        items: [{ productId: prodId, quantity: 1 }],
+        payments: [
+          { method: "cash", amountCents: 600, tenderedCents: 1000 },
+          { method: "card", amountCents: 500, externalRef: "pi_test_123" },
+        ],
+      },
+    });
+    expect(splitOrder.statusCode).toBe(201);
+    const ord = splitOrder.json();
+    expect(ord.shiftId).toBe(shiftId);
+    expect(ord.payments).toHaveLength(2);
+    const cashPay = ord.payments.find((p: { method: string }) => p.method === "cash");
+    expect(cashPay.changeCents).toBe(400);
+
+    // Close shift: expectedCash = 10000 + 600 = 10600; counted 10550 -> variance -50
+    const closeRes = await app.inject({
+      method: "POST",
+      url: `/shifts/${shiftId}/close`,
+      cookies: cashierCookies,
+      payload: { countedCashCents: 10550, notes: "50 cents short" },
+    });
+    expect(closeRes.statusCode).toBe(200);
+    expect(closeRes.json().expectedCashCents).toBe(10600);
+    expect(closeRes.json().varianceCents).toBe(-50);
+  });
 });

@@ -1,8 +1,19 @@
-import type { Category, Location, Order, Product, Tenant, User } from "@pos/types";
 import type {
+  CashShift,
+  Category,
+  Location,
+  Order,
+  Payment,
+  Product,
+  Tenant,
+  User,
+} from "@pos/types";
+import type {
+  cashShifts as cashShiftsTable,
   categories as categoriesTable,
   locations as locationsTable,
   orders as ordersTable,
+  payments as paymentsTable,
   products as productsTable,
   tenants as tenantsTable,
   users as usersTable,
@@ -14,6 +25,8 @@ type DbUser = typeof usersTable.$inferSelect;
 type DbCategory = typeof categoriesTable.$inferSelect;
 type DbProduct = typeof productsTable.$inferSelect;
 type DbOrder = typeof ordersTable.$inferSelect;
+type DbPayment = typeof paymentsTable.$inferSelect;
+type DbCashShift = typeof cashShiftsTable.$inferSelect;
 
 export function mapTenant(row: DbTenant): Tenant {
   return {
@@ -90,11 +103,44 @@ export function mapOrder(row: DbOrder): Order {
     id: row.id,
     tenantId: row.tenantId,
     locationId: row.locationId,
+    shiftId: row.shiftId,
     cashierId: row.cashierId,
     status: row.status,
     subtotal: row.subtotal,
     tax: row.tax,
     total: row.total,
     createdAt: row.createdAt.toISOString(),
+  };
+}
+
+export function mapPayment(row: DbPayment): Payment {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    orderId: row.orderId,
+    shiftId: row.shiftId,
+    method: row.method,
+    amountCents: row.amountCents,
+    tenderedCents: row.tenderedCents,
+    changeCents: row.changeCents,
+    externalRef: row.externalRef,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+export function mapCashShift(row: DbCashShift): CashShift {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    locationId: row.locationId,
+    cashierId: row.cashierId,
+    status: row.status,
+    openingFloatCents: row.openingFloatCents,
+    expectedCashCents: row.expectedCashCents,
+    countedCashCents: row.countedCashCents,
+    varianceCents: row.varianceCents,
+    notes: row.notes,
+    openedAt: row.openedAt.toISOString(),
+    closedAt: row.closedAt ? row.closedAt.toISOString() : null,
   };
 }

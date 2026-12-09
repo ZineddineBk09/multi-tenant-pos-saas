@@ -25,6 +25,7 @@ export async function authRoutes(app: FastifyInstance) {
     {
       config: {
         rateLimit: {
+          hook: "preHandler",
           max: 10,
           timeWindow: "1 minute",
           keyGenerator: (req) => {

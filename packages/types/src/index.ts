@@ -20,6 +20,10 @@ export const PLAN_LIMITS: Record<string, PlanLimits> = {
 
 export type OrderStatus = "pending" | "completed" | "cancelled";
 
+export type PaymentMethod = "cash" | "card" | "other";
+
+export type ShiftStatus = "open" | "closed";
+
 export interface Tenant {
   id: string;
   slug: string;
@@ -108,10 +112,39 @@ export interface OrderItem {
   productName: string;
 }
 
+export interface Payment {
+  id: string;
+  tenantId: string;
+  orderId: string;
+  shiftId: string | null;
+  method: PaymentMethod;
+  amountCents: number;
+  tenderedCents: number | null;
+  changeCents: number;
+  externalRef: string | null;
+  createdAt: string;
+}
+
+export interface CashShift {
+  id: string;
+  tenantId: string;
+  locationId: string;
+  cashierId: string;
+  status: ShiftStatus;
+  openingFloatCents: number;
+  expectedCashCents: number | null;
+  countedCashCents: number | null;
+  varianceCents: number | null;
+  notes: string | null;
+  openedAt: string;
+  closedAt: string | null;
+}
+
 export interface Order {
   id: string;
   tenantId: string;
   locationId: string | null;
+  shiftId: string | null;
   cashierId: string;
   status: OrderStatus;
   subtotal: string;
@@ -119,6 +152,7 @@ export interface Order {
   total: string;
   createdAt: string;
   items?: OrderItem[];
+  payments?: Payment[];
 }
 
 export interface AuthResponse {

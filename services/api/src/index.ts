@@ -10,6 +10,7 @@ import { globalErrorHandler } from "./lib/errors.js";
 import { authRoutes } from "./routes/auth.js";
 import { orderRoutes } from "./routes/orders.js";
 import { productRoutes } from "./routes/products.js";
+import { shiftRoutes } from "./routes/shifts.js";
 import { tenantRoutes } from "./routes/tenant.js";
 
 declare module "fastify" {
@@ -94,6 +95,7 @@ async function buildApp() {
   await app.register(authRoutes);
   await app.register(tenantRoutes);
   await app.register(productRoutes);
+  await app.register(shiftRoutes);
   await app.register(orderRoutes);
 
   return app;
