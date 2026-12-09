@@ -184,25 +184,25 @@ block-beta
   block:host:1
     columns 1
     H["Host Shell"]
-    H1["Landing / architecture"]
-    H2["Login + tenant picker"]
-    H3["Dashboard hub"]
+    H1["Landing + self-serve signup"]
+    H2["Login (slug/subdomain) + PIN switch"]
+    H3["Analytics dashboard, settings & staff"]
   end
 
   block:inv:1
     columns 1
     I["Inventory Zone"]
-    I1["Product CRUD"]
-    I2["Category filter"]
-    I3["Stock adjustments"]
+    I1["Product CRUD, pagination & CSV import/export"]
+    I2["Categories & multi-location stock"]
+    I3["Stock adjustments & transfers"]
   end
 
   block:chk:1
     columns 1
     C["Checkout Zone"]
-    C1["SKU / name search"]
-    C2["Cart + tax (8%)"]
-    C3["Receipt screen"]
+    C1["Barcode scan, F2/F9 shortcuts & offline queue"]
+    C2["Split-tender payments, discounts & customers"]
+    C3["Cash shifts, refunds/voids & 80mm receipt print"]
   end
 ```
 
@@ -349,7 +349,7 @@ erDiagram
     }
 ```
 
-**RLS coverage:** `users`, `categories`, `products`, `orders`, `order_items`, `inventory_movements` — **`tenants` is public** (resolved before tenant context is set).
+**RLS coverage:** 14 tenant-scoped tables (`locations`, `users`, `refresh_tokens`, `categories`, `products`, `inventory_levels`, `cash_shifts`, `customers`, `orders`, `order_items`, `payments`, `refunds`, `inventory_movements`, `idempotency_keys`) — **`tenants` is public** (resolved before tenant context is set).
 
 ---
 
@@ -360,17 +360,17 @@ erDiagram
 ```mermaid
 sequenceDiagram
     actor User
-    participant Web as apps/web
+    participant Web as apps/web (/api proxy)
     participant API
     participant DB
 
     User->>Web: POST /login (email, password, tenantSlug)
     Web->>API: POST /auth/login
     API->>DB: SELECT tenant by slug
-    API->>DB: set_config + SELECT user by email
+    API->>DB: set_config + SELECT active user
     API->>API: bcrypt.compare(password)
-    API-->>Web: { token, user, tenant }
-    Web->>Web: localStorage.setItem('pos_auth_token')
+    API->>DB: INSERT hashed refresh_token
+    API-->>Web: Set HttpOnly pos_access_token & pos_refresh_token cookies
     Web-->>User: Redirect /dashboard
 ```
 
@@ -382,41 +382,39 @@ sequenceDiagram
     participant API
     participant TX as Transaction + RLS
 
-    Checkout->>API: POST /orders { items[] }
+    Checkout->>API: POST /orders + Idempotency-Key
     API->>TX: BEGIN + set_config(tenantId)
-    loop Each line item
-        TX->>TX: Validate stock
-        TX->>TX: Insert order_items
-        TX->>TX: Decrement products.stock_qty
-    end
-    TX->>TX: Insert orders (subtotal, tax, total)
+    TX->>TX: Check idempotency_keys
+    TX->>TX: Aggregate SKUs + SELECT ... FOR UPDATE
+    TX->>TX: Batch UPDATE products SET stock_qty = stock_qty - qty
+    TX->>TX: Insert orders, order_items, payments, inventory_movements
     TX->>TX: COMMIT
-    API-->>Checkout: Order + receipt items
+    API-->>Checkout: Order + payments + receipt items
 ```
 
 ---
 
 ## API Reference
 
-Base URL: `http://localhost:4000` (local) · Auth header: `Authorization: Bearer <token>`
+Base URL: `http://localhost:4000` (direct) or `/api` (proxied through `apps/web`) · Auth: HttpOnly session cookies or `Authorization: Bearer <token>`
 
 | Method | Path | Auth | Description |
 |--------|------|------|-------------|
-| `GET` | `/health` | — | Health check |
-| `GET` | `/tenants` | — | Tenant list (login picker) |
-| `POST` | `/auth/login` | — | Sign in |
-| `GET` | `/auth/me` | JWT | Current user + tenant |
-| `GET` | `/products` | JWT | List / filter products |
-| `GET` | `/products/search?q=` | JWT | Checkout search |
-| `GET` | `/products/:id` | JWT | Single product |
-| `POST` | `/products` | JWT | Create product |
-| `PATCH` | `/products/:id` | JWT | Update product |
-| `DELETE` | `/products/:id` | JWT | Delete product |
-| `GET` | `/categories` | JWT | List categories |
-| `POST` | `/categories` | JWT | Create category |
-| `POST` | `/inventory/adjust` | JWT | Stock adjustment |
-| `POST` | `/orders` | JWT | Complete sale |
-| `GET` | `/orders/:id` | JWT | Receipt |
+| `GET` | `/health`, `/health/live`, `/health/ready` | — | Liveness & DB readiness probes |
+| `POST` | `/auth/register`, `/auth/login`, `/auth/refresh` | — | Self-serve signup, rate-limited login, token rotation |
+| `POST` | `/auth/pin-switch`, `/auth/logout` | Cookie/JWT | Cashier PIN switch & token revocation |
+| `GET` | `/auth/me` | Cookie/JWT | Current user + tenant config |
+| `GET` / `PATCH` | `/settings` | JWT (`owner` for PATCH) | Currency, timezone, tax & receipt config |
+| `GET` / `POST` | `/locations`, `/inventory/transfer` | JWT (`owner`/`manager` writes) | Multi-location branches & stock transfers |
+| `GET` / `POST` / `PATCH` | `/users` | JWT (`owner`/`manager`) | Staff roster, roles & register PINs |
+| `GET` | `/products`, `/products/search`, `/products/export.csv` | JWT | Paginated catalog, search & CSV export |
+| `POST` / `PATCH` / `DELETE` | `/products`, `/products/import`, `/inventory/adjust` | JWT (`owner`/`manager`) | Product mutations, soft delete, CSV import & stock adjust |
+| `GET` / `POST` | `/categories` | JWT (`owner`/`manager` POST) | Product categories |
+| `GET` / `POST` | `/orders`, `/orders/:id` | JWT | Order history, idempotent checkout & receipts |
+| `POST` | `/orders/:id/void`, `/orders/:id/refund` | JWT (`owner`/`manager`) | Order void & partial/full refunds |
+| `POST` / `GET` | `/shifts/open`, `/shifts/current`, `/shifts`, `/shifts/:id/close` | JWT | Cash drawer shift tracking & variance |
+| `GET` / `POST` / `PATCH` / `DELETE` | `/customers` | JWT | Customer profiles, tax-exempt & loyalty |
+| `GET` | `/analytics/summary` | JWT | Today's revenue, 7-day trend & low-stock alerts |
 
 ### Core schemas
 
@@ -710,12 +708,14 @@ curl -s -X POST http://localhost:4000/auth/login \
 
 | Variable | Where | Purpose |
 |----------|-------|---------|
-| `DATABASE_URL` | API | PostgreSQL connection |
-| `JWT_SECRET` | API | Token signing |
-| `CORS_ORIGIN` | API | Allowed frontend origin |
-| `INVENTORY_URL` | Host | Zone rewrite target |
-| `CHECKOUT_URL` | Host | Zone rewrite target |
-| `NEXT_PUBLIC_API_URL` | All frontends | API base URL |
+| `DATABASE_URL` | API | PostgreSQL runtime connection (`pos_app` non-superuser role) |
+| `MIGRATION_DATABASE_URL` | Database CLI | PostgreSQL migration connection (`postgres` owner/superuser) |
+| `JWT_SECRET` | API | HS256 JWT signing secret (`>= 32` chars required in prod) |
+| `CORS_ORIGIN` | API | Comma-separated origin allowlist in production |
+| `INVENTORY_URL` | Host | Inventory zone rewrite target |
+| `CHECKOUT_URL` | Host | Checkout zone rewrite target |
+| `API_URL` | Host | Server-side `/api/*` rewrite target |
+| `NEXT_PUBLIC_API_URL` | All frontends | Browser API base path (`/api` via host proxy recommended) |
 
 ### Production topology
 

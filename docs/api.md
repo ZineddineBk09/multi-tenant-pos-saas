@@ -1,8 +1,8 @@
 # API Reference
 
-**Base URL:** `http://localhost:4000` (development)
+**Base URL:** `http://localhost:4000` (direct) or `/api` (proxied via `apps/web` same-origin rewrites)
 
-**Authentication:** Protected routes require `Authorization: Bearer <jwt>`.
+**Authentication:** Protected routes accept either the HttpOnly `pos_access_token` cookie (used by browsers via `@pos/api-client`) or `Authorization: Bearer <jwt>`. Role-restricted endpoints enforce `owner` / `manager` via `requireRole(...)`.
 
 ---
 
@@ -11,20 +11,24 @@
 ```mermaid
 flowchart LR
     subgraph Public
-        health["GET /health"]
-        tenants["GET /tenants"]
+        health["GET /health · /health/live · /health/ready"]
+        register["POST /auth/register"]
         login["POST /auth/login"]
+        refresh["POST /auth/refresh"]
     end
 
-    subgraph Protected["JWT required"]
-        me["GET /auth/me"]
-        products["/products/*"]
-        categories["/categories"]
-        inventory["POST /inventory/adjust"]
-        orders["/orders/*"]
+    subgraph Protected["Auth + RLS required"]
+        auth["/auth/me · /auth/pin-switch · /auth/logout"]
+        tenant["/settings · /locations · /inventory/transfer"]
+        users["/users (owner/manager)"]
+        products["/products/* · /categories · /inventory/adjust"]
+        orders["/orders/* (void/refund manager+)"]
+        shifts["/shifts/*"]
+        customers["/customers/*"]
+        analytics["GET /analytics/summary"]
     end
 
-    login --> JWT["JWT token"]
+    login --> JWT["HttpOnly Cookies + Access JWT"]
     JWT --> Protected
 ```
 
@@ -32,308 +36,60 @@ flowchart LR
 
 ## Health
 
-### `GET /health`
+### `GET /health` & `GET /health/live`
 
-No authentication.
+No authentication. Returns `{ "status": "ok" }`.
 
-**Response `200`**
+### `GET /health/ready`
 
-```json
-{ "status": "ok" }
-```
+No authentication. Verifies PostgreSQL connectivity (`SELECT 1`). Returns `200` `{ "status": "ready", "db": "ok" }` or `503` `{ "status": "degraded", "db": "unavailable" }`.
 
 ---
 
-## Tenants
+## Authentication & Registration
 
-### `GET /tenants`
-
-Lists all tenants for the login picker. No RLS (public registry table).
-
-**Response `200`**
-
-```json
-{
-  "data": [
-    {
-      "id": "062afc90-618c-4fc9-b7ea-af7e67cd7208",
-      "slug": "acme-retail",
-      "name": "Acme Retail",
-      "plan": "pro",
-      "createdAt": "2026-06-06T10:00:00.000Z"
-    }
-  ]
-}
-```
+- `POST /auth/register` — Self-serve workspace signup (`tenantName`, `tenantSlug`, `ownerName`, `email`, `password`). Creates tenant, default location, owner user, and sets HttpOnly session cookies (`201`).
+- `POST /auth/login` — Rate-limited login (`email`, `password`, `tenantSlug`). Sets `pos_access_token` + `pos_refresh_token` cookies and returns `{ token, user, tenant }`.
+- `POST /auth/pin-switch` — Fast register cashier switching (`tenantSlug` or authenticated tenant, `pin`).
+- `POST /auth/refresh` — Rotates the revocable refresh token cookie and issues a fresh access token.
+- `POST /auth/logout` — Revokes current refresh token (or all tenant/user sessions when `{ "allSessions": true }`) and clears cookies.
+- `GET /auth/me` — Returns `{ user, tenant }` for the authenticated session.
 
 ---
 
-## Authentication
+## Products & Inventory
 
-### `POST /auth/login`
-
-**Request body**
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `email` | string | yes | User email |
-| `password` | string | yes | Plain text password |
-| `tenantSlug` | string | yes | Tenant slug (e.g. `acme-retail`) |
-
-```json
-{
-  "email": "owner@acme.demo",
-  "password": "demo1234",
-  "tenantSlug": "acme-retail"
-}
-```
-
-**Response `200` — `AuthResponse`**
-
-```typescript
-interface AuthResponse {
-  token: string;      // JWT, expires in 24h
-  user: User;
-  tenant: Tenant;
-}
-```
-
-**JWT payload claims**
-
-| Claim | Type | Description |
-|-------|------|-------------|
-| `userId` | uuid | User ID |
-| `tenantId` | uuid | Tenant ID (used for RLS) |
-| `role` | `owner` \| `manager` \| `cashier` | User role |
-| `email` | string | User email |
-
-**Errors**
-
-| Status | Reason |
-|--------|--------|
-| `400` | Invalid body (Zod) |
-| `401` | Wrong email, password, or tenant |
+- `GET /products` — Paginated product list (`q`, `categoryId`, `limit` up to 100, `offset`, `locationId`). Escapes SQL LIKE metacharacters. Returns `{ data, pagination: { total, limit, offset } }`.
+- `GET /products/search?q={query}` — Checkout search (up to 20 matches).
+- `GET /products/export.csv` — Formula-safe CSV export of active catalog.
+- `POST /products/import` (`owner | manager`) — Bulk upsert CSV rows (`name`, `sku`, `price`, `stockQty`, `lowStockThreshold`, `categoryName`).
+- `GET /products/:id` — Single active product (`404` if missing/archived or hidden by RLS).
+- `POST /products` (`owner | manager`) — Create product (`price`, `stockQty`, optional `categoryId`, `lowStockThreshold`). Enforces SaaS plan quota (`PLAN_LIMITS`).
+- `PATCH /products/:id` (`owner | manager`) — Partial metadata update (`stockQty` excluded; modify stock via `/inventory/adjust`).
+- `DELETE /products/:id` (`owner | manager`) — Soft-archives product (`archivedAt`) so historical `order_items` and `inventory_movements` remain intact.
+- `GET /categories` & `POST /categories` (`owner | manager`) — List/create categories.
+- `POST /inventory/adjust` (`owner | manager`) — Atomic stock delta (`productId`, `delta`, `reason`, optional `locationId`) with `inventory_movements` audit row.
 
 ---
 
-### `GET /auth/me`
+## Orders, Payments, Refunds & Shifts
 
-**Headers:** `Authorization: Bearer <token>`
-
-**Response `200`**
-
-```json
-{
-  "user": { "id": "...", "tenantId": "...", "email": "...", "name": "...", "role": "owner", "createdAt": "..." },
-  "tenant": { "id": "...", "slug": "...", "name": "...", "plan": "...", "createdAt": "..." }
-}
-```
+- `GET /orders` — Paginated order history (`status`, `cashierId`, `from`, `to`, `limit`, `offset`).
+- `POST /orders` — Atomic sale creation (`items[]`, optional `payments[]` supporting split tender, `discountCents`, `customerId`, `locationId`, `shiftId`, and `Idempotency-Key` header). Calculates integer-cent totals/tax from tenant settings (`taxRateBps`, `taxInclusive`), locks rows `FOR UPDATE`, decrements stock atomically, and writes `payments` + negative `inventory_movements`.
+- `GET /orders/:id` — Detailed receipt (`items[]`, `payments[]`, `refunds[]`).
+- `POST /orders/:id/void` (`owner | manager`) — Voids an order, marks status `cancelled`, records `voidReason`, and restores inventory.
+- `POST /orders/:id/refund` (`owner | manager`) — Issues partial or full refund (`items[]` or custom `amountCents`, `reason`, `restock`) and logs a row in `refunds`.
+- `POST /shifts/open`, `GET /shifts/current`, `GET /shifts`, `POST /shifts/:id/close` — Open and reconcile register cash shifts (opening float, expected cash, counted cash, variance).
 
 ---
 
-## Products
+## Tenant Settings, Locations, Staff & Customers
 
-### `GET /products`
-
-**Query parameters**
-
-| Param | Type | Description |
-|-------|------|-------------|
-| `q` | string | Search name or SKU (case-insensitive) |
-| `categoryId` | uuid | Filter by category |
-
-**Response `200`**
-
-```json
-{
-  "data": [ /* Product[] */ ]
-}
-```
-
-**Product schema**
-
-```typescript
-interface Product {
-  id: string;
-  tenantId: string;
-  categoryId: string | null;
-  name: string;
-  sku: string;
-  price: string;           // decimal string, e.g. "29.99"
-  stockQty: number;
-  lowStockThreshold: number;
-  createdAt: string;       // ISO 8601
-  updatedAt: string;
-  category?: Category | null;
-}
-```
-
----
-
-### `GET /products/search?q={query}`
-
-Optimized for checkout terminal. Returns up to 20 matches.
-
-Same `Product` shape as list endpoint.
-
----
-
-### `GET /products/:id`
-
-**Response `200`:** single `Product`  
-**Response `404`:** not found (or RLS hides row)
-
----
-
-### `POST /products`
-
-**Request body**
-
-```json
-{
-  "name": "New Product",
-  "sku": "ACM-999",
-  "price": "19.99",
-  "stockQty": 10,
-  "lowStockThreshold": 5,
-  "categoryId": "uuid-or-null"
-}
-```
-
-**Response `201`:** created `Product`
-
----
-
-### `PATCH /products/:id`
-
-Partial update — all fields optional (same shape as create).
-
-**Response `200`:** updated `Product`
-
----
-
-### `DELETE /products/:id`
-
-**Response `200`**
-
-```json
-{ "success": true }
-```
-
----
-
-## Categories
-
-### `GET /categories`
-
-**Response `200`**
-
-```json
-{
-  "data": [
-    {
-      "id": "uuid",
-      "tenantId": "uuid",
-      "name": "Electronics",
-      "createdAt": "..."
-    }
-  ]
-}
-```
-
----
-
-### `POST /categories`
-
-**Request body**
-
-```json
-{ "name": "Seasonal" }
-```
-
-**Response `201`:** created `Category`
-
----
-
-## Inventory
-
-### `POST /inventory/adjust`
-
-Adjust stock and write an audit row to `inventory_movements`.
-
-**Request body**
-
-```json
-{
-  "productId": "uuid",
-  "delta": 10,
-  "reason": "Restock from supplier"
-}
-```
-
-| Field | Type | Notes |
-|-------|------|-------|
-| `delta` | integer | Positive or negative; result cannot go below 0 |
-
-**Response `200`:** updated `Product`
-
-**Errors**
-
-| Status | Reason |
-|--------|--------|
-| `400` | Insufficient stock after adjustment |
-| `404` | Product not found |
-
----
-
-## Orders
-
-### `POST /orders`
-
-Creates a completed order atomically: validates stock, inserts order + items, decrements inventory.
-
-**Request body**
-
-```json
-{
-  "items": [
-    { "productId": "uuid", "quantity": 2 },
-    { "productId": "uuid", "quantity": 1 }
-  ]
-}
-```
-
-**Tax:** 8% applied server-side in v1.
-
-**Response `201`**
-
-```typescript
-interface Order {
-  id: string;
-  tenantId: string;
-  cashierId: string;       // from JWT userId
-  status: "completed";
-  subtotal: string;
-  tax: string;
-  total: string;
-  createdAt: string;
-  items: OrderItem[];
-}
-```
-
-**Errors**
-
-| Status | Reason |
-|--------|--------|
-| `400` | Empty cart, product not found, insufficient stock |
-
----
-
-### `GET /orders/:id`
-
-Returns order with line items (receipt view).
-
-**Response `200`:** `Order` with `items[]`
+- `GET /settings` & `PATCH /settings` (`owner`) — Tenant currency, locale, timezone, tax rate/inclusivity, and receipt header/footer.
+- `GET /locations`, `POST /locations` (`owner | manager`), `GET /locations/:id/inventory`, `POST /inventory/transfer` (`owner | manager`) — Multi-location management and inter-branch stock transfers.
+- `GET /users`, `POST /users`, `PATCH /users/:id` (`owner | manager`) — Staff roster CRUD, role updates, activation/deactivation, and 4–6 digit register PINs.
+- `GET /customers`, `POST /customers`, `PATCH /customers/:id` (`owner | manager`), `DELETE /customers/:id` (`owner | manager`) — Customer profiles, tax-exempt status, and loyalty points.
+- `GET /analytics/summary` — Today's sales, 7-day breakdown, low-stock alerts, and top products.
 
 ---
 

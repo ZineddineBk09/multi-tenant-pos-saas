@@ -4,51 +4,49 @@ PostgreSQL 16 with **Drizzle ORM** for schema/migrations and **Row-Level Securit
 
 ---
 
-## Entity relationship diagram
+## Schema overview
+
+The database consists of 15 tables in `packages/database/src/schema/index.ts`:
+
+- **Public registry (no RLS):** `tenants` (plan, currency, locale, timezone, tax config, receipt settings, status)
+- **RLS-enforced tenant tables (14 tables):**
+  - `locations` — store branches per tenant
+  - `users` — staff accounts (`owner | manager | cashier`), `is_active`, `token_version`, optional `pin_hash`
+  - `refresh_tokens` — hashed revocable refresh tokens for session rotation
+  - `categories` — product categories
+  - `products` — catalog items with `archived_at` soft delete, `CHECK (stock_qty >= 0)`
+  - `inventory_levels` — per-location stock quantities (`CHECK (stock_qty >= 0)`)
+  - `cash_shifts` — register open/close cash float and variance reconciliation
+  - `customers` — customer directory, tax-exempt flag, loyalty points
+  - `orders` — completed/voided/refunded sales (`discount_cents`, `refunded_amount_cents`, `location_id`, `shift_id`, `customer_id`)
+  - `order_items` — immutable sale line snapshots (`unit_price`, `quantity`, `product_name`)
+  - `payments` — single or split-tender payment records (`cash | card | other`, tendered/change cents)
+  - `refunds` — partial/full refund records tied to `orders` and authorizing manager
+  - `inventory_movements` — append-only stock audit trail (`delta`, `reason`, `actor_id`, `order_id`, `location_id`)
+  - `idempotency_keys` — deduplication cache for `POST /orders` retries
 
 ```mermaid
 erDiagram
+    tenants ||--o{ locations : has
     tenants ||--o{ users : has
     tenants ||--o{ categories : has
     tenants ||--o{ products : has
+    tenants ||--o{ customers : has
     tenants ||--o{ orders : has
+    tenants ||--o{ cash_shifts : has
     tenants ||--o{ inventory_movements : has
     categories ||--o{ products : categorizes
+    locations ||--o{ inventory_levels : tracks
+    products ||--o{ inventory_levels : stocked_at
     users ||--o{ orders : processes
+    users ||--o{ cash_shifts : opens
+    customers ||--o{ orders : places
+    cash_shifts ||--o{ orders : settles
     orders ||--|{ order_items : contains
+    orders ||--o{ payments : settled_by
+    orders ||--o{ refunds : refunded_by
     products ||--o{ order_items : referenced_by
     products ||--o{ inventory_movements : audited_in
-
-    tenants {
-        uuid id PK
-        text slug UK "acme-retail"
-        text name
-        text plan "starter | pro"
-        timestamptz created_at
-    }
-
-    users {
-        uuid id PK
-        uuid tenant_id FK
-        text email "unique per tenant"
-        text password_hash
-        text name
-        user_role role "owner | manager | cashier"
-        timestamptz created_at
-    }
-
-    products {
-        uuid id PK
-        uuid tenant_id FK
-        uuid category_id FK "nullable"
-        text name
-        text sku "unique per tenant"
-        numeric price
-        int stock_qty
-        int low_stock_threshold
-        timestamptz created_at
-        timestamptz updated_at
-    }
 ```
 
 ---
@@ -61,18 +59,17 @@ flowchart TB
         T["tenants"]
     end
 
-    subgraph RLS["RLS enabled + FORCED"]
-        U["users"]
-        C["categories"]
-        P["products"]
-        O["orders"]
-        OI["order_items"]
-        IM["inventory_movements"]
+    subgraph RLS["RLS enabled + FORCED (14 tables)"]
+        U["users / refresh_tokens"]
+        L["locations / inventory_levels"]
+        C["categories / products"]
+        O["orders / order_items / payments / refunds"]
+        S["cash_shifts / customers / idempotency_keys / inventory_movements"]
     end
 
     Session["app.current_tenant_id<br/>(transaction-local)"] --> RLS
 
-    T -->|"lookup by slug at login"| Session
+    T -->|"lookup by slug at login/register"| Session
 ```
 
 ### Session variable
@@ -83,31 +80,20 @@ Set at the start of every authenticated transaction:
 SELECT set_config('app.current_tenant_id', '<tenant-uuid>', true);
 ```
 
-The third argument `true` makes the setting **transaction-local** — it cannot leak to other connections or requests.
+The third argument `true` makes the setting **transaction-local** (`SET LOCAL`) — it cannot leak to other pooled connections or requests.
 
-### Policy template
+### Hardened policy template
 
-Applied to each RLS table (`users`, `categories`, `products`, `orders`, `order_items`, `inventory_movements`):
+Applied to every tenant-scoped table (`packages/database/drizzle/0004_rls_policies_hardening.sql` and subsequent migrations):
 
 ```sql
--- SELECT
-CREATE POLICY tenant_select ON <table> FOR SELECT
-  USING (tenant_id = current_setting('app.current_tenant_id', true)::uuid);
-
--- INSERT
-CREATE POLICY tenant_insert ON <table> FOR INSERT
-  WITH CHECK (tenant_id = current_setting('app.current_tenant_id', true)::uuid);
-
--- UPDATE
-CREATE POLICY tenant_update ON <table> FOR UPDATE
-  USING (tenant_id = current_setting('app.current_tenant_id', true)::uuid);
-
--- DELETE
-CREATE POLICY tenant_delete ON <table> FOR DELETE
-  USING (tenant_id = current_setting('app.current_tenant_id', true)::uuid);
+CREATE POLICY tenant_isolation ON <table>
+  FOR ALL
+  USING (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid)
+  WITH CHECK (tenant_id = NULLIF(current_setting('app.current_tenant_id', true), '')::uuid);
 ```
 
-Source: [`packages/database/migrations/0001_rls_policies.sql`](../packages/database/migrations/0001_rls_policies.sql)
+`NULLIF(..., '')` prevents Postgres cast errors when `app.current_tenant_id` is reset to an empty string (`''`) instead of `NULL`. Furthermore, composite foreign keys `(tenant_id, <fk_id>)` prevent cross-tenant references even if RLS were bypassed, and `assertRlsEnforced()` verifies on API startup that the runtime DB user (`pos_app`) is neither `SUPERUSER` nor `BYPASSRLS`.
 
 ---
 
@@ -149,27 +135,31 @@ sequenceDiagram
 
 ```sql
 CREATE TYPE user_role AS ENUM ('owner', 'manager', 'cashier');
-CREATE TYPE order_status AS ENUM ('pending', 'completed', 'cancelled');
+CREATE TYPE tenant_status AS ENUM ('active', 'suspended');
+CREATE TYPE order_status AS ENUM ('pending', 'completed', 'cancelled', 'refunded', 'partially_refunded');
+CREATE TYPE payment_method AS ENUM ('cash', 'card', 'other');
+CREATE TYPE shift_status AS ENUM ('open', 'closed');
 ```
 
 ---
 
 ## Migrations workflow
 
+All schema DDL, constraints, indexes, and RLS policies live together as unified numbered SQL migrations inside `packages/database/drizzle/` (`0000`–`0010`), executed via `drizzle-orm/postgres-js/migrator`.
+
 ```mermaid
 flowchart LR
     Schema["Drizzle schema<br/>packages/database/src/schema"] --> Gen["pnpm db:generate"]
-    Gen --> SQL["drizzle/*.sql"]
+    Gen --> SQL["drizzle/*.sql<br/>(schema + RLS)"]
     SQL --> Migrate["pnpm db:migrate"]
-    Migrate --> RLS["Apply 0001_rls_policies.sql"]
-    RLS --> Seed["pnpm db:seed"]
+    Migrate --> Seed["pnpm db:seed"]
 ```
 
 | Command | Description |
 |---------|-------------|
 | `pnpm db:generate` | Generate SQL from Drizzle schema changes |
-| `pnpm db:migrate` | Run Drizzle migrations + RLS policies |
-| `pnpm db:seed` | Insert demo tenants, users, products (idempotent) |
+| `pnpm db:migrate` | Run unified Drizzle migrations (schema + RLS) via `MIGRATION_DATABASE_URL` |
+| `pnpm db:seed` | Insert demo tenants, default locations, users, products (idempotent) |
 
 ---
 
@@ -198,12 +188,12 @@ postgres:
   image: postgres:16-alpine
   ports: ["5432:5432"]
   environment:
-    POSTGRES_USER: pos_app
-    POSTGRES_PASSWORD: pos_secret
+    POSTGRES_USER: postgres
+    POSTGRES_PASSWORD: postgres_admin_password
     POSTGRES_DB: pos_saas
 ```
 
-Init scripts in `packages/database/init/` grant the app role without superuser privileges so RLS applies to the API connection.
+Init scripts in `packages/database/init/` create the non-superuser `pos_app` (`NOSUPERUSER NOBYPASSRLS`) role used by `DATABASE_URL` at runtime so PostgreSQL RLS policies are enforced. Migrations run under `MIGRATION_DATABASE_URL` (`postgres`).
 
 ---
 

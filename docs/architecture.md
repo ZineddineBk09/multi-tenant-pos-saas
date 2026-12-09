@@ -82,20 +82,19 @@ sequenceDiagram
 
 ## Authentication & cross-zone sessions
 
-JWT is stored in **`localStorage`** under the key `pos_auth_token` via `@pos/api-client`.
+Sessions use **HttpOnly, SameSite=Lax cookies** (`pos_access_token` short-lived 15m JWT + `pos_refresh_token` revocable 7d refresh token with token rotation) via `@pos/api-client` (`credentials: "include"` and automatic 401 refresh/redirect handling).
 
 ```mermaid
 flowchart LR
-    Login["/login on host"] --> Store["localStorage token"]
-    Store --> Dash["/dashboard"]
-    Store --> Inv["/inventory zone"]
-    Store --> Chk["/checkout zone"]
-    Inv & Chk --> API["Bearer header on API calls"]
+    Login["/login or /register on host"] --> Proxy["/api/* rewrite on apps/web"]
+    Proxy --> Cookies["Set-Cookie: pos_access_token + pos_refresh_token (HttpOnly)"]
+    Cookies --> Dash["/dashboard"]
+    Cookies --> Inv["/inventory zone"]
+    Cookies --> Chk["/checkout zone"]
+    Inv & Chk -->|"credentials: include via /api/*"| Proxy
 ```
 
-Because all zones are served from the **same origin** when using the host rewrites (`localhost:3000`), `localStorage` is shared automatically.
-
-> For production with separate Vercel project URLs behind rewrites, the browser still sees one origin (the host domain), so the same pattern works.
+Because all zones and `/api/*` are served from the **same origin** when using the host rewrites (`apps/web`), HttpOnly cookies are shared automatically across zones without exposing tokens to `localStorage` or XSS. Shared cross-zone navigation and login redirects live in `@pos/ui` (`PosShell` and `navigateToHost`).
 
 ---
 
@@ -103,19 +102,34 @@ Because all zones are served from the **same origin** when using the host rewrit
 
 ```mermaid
 flowchart TD
-    Req["Incoming request"] --> CORS["CORS check"]
+    Req["Incoming request"] --> ReqId["Request ID + Pino redaction"]
+    ReqId --> CORS["CORS allowlist check"]
     CORS --> Public{"Public route?"}
-    Public -->|/health, /tenants, /auth/login| Handler
-    Public -->|No| JWT["Verify JWT"]
+    Public -->|/health/*, /auth/login, /auth/register, /auth/refresh| Rate["Rate limit (auth routes)"]
+    Rate --> Handler
+    Public -->|No| JWT["Verify HS256 JWT + tokenVersion/isActive"]
     JWT -->|Invalid| E401["401 Unauthorized"]
-    JWT -->|Valid| Tenant["withTenantContext(tenantId)"]
-    Tenant --> Handler["Route handler"]
+    JWT -->|Valid| Role["requireRole(...) RBAC check"]
+    Role -->|Forbidden| E403["403 Forbidden"]
+    Role -->|Allowed| Tenant["withTenantContext(tenantId)"]
+    Tenant --> Handler["Route handler -> Service layer"]
     Handler --> Zod["Zod validation"]
     Zod --> Drizzle["Drizzle queries inside TX"]
     Drizzle --> Resp["JSON response"]
 ```
 
-The gateway **never** accepts `tenant_id` from the client for authorization. The tenant always comes from the JWT payload after login.
+The gateway **never** accepts `tenant_id` from the client for authorization. The tenant always comes from the verified JWT payload after login/registration. Business logic is encapsulated in `services/api/src/services/*` (`AuthService`, `ProductService`, `OrderService`, `ShiftService`, `CustomerService`, `TenantService`, `UserService`), and all monetary calculations use integer minor units (`cents`).
+
+---
+
+## Reliability & observability
+
+| Mechanism | Implementation |
+|-----------|----------------|
+| Probes | `GET /health/live` (process liveness) & `GET /health/ready` (`SELECT 1` DB readiness) |
+| Boot safety | `validateAuthConfig()` enforces `JWT_SECRET >= 32` chars in production; `assertRlsEnforced()` verifies DB role has neither `SUPERUSER` nor `BYPASSRLS` |
+| Graceful shutdown | `SIGTERM`/`SIGINT` triggers `app.close()` + `closeDb()` pool drain |
+| Logging | Pino JSON logs with `x-request-id` correlation and secret/cookie redaction |
 
 ---
 
@@ -151,12 +165,17 @@ flowchart LR
 
 ## Error handling strategy
 
-| Layer | Behavior |
-|-------|----------|
-| Zod | `400` with `{ error, details }` |
-| Auth | `401` for missing/invalid JWT |
-| RLS / not found | `404` when row invisible or missing |
-| Business rules | `400` (e.g. insufficient stock) |
+`globalErrorHandler` (`services/api/src/lib/errors.ts`) normalizes domain errors (`AppError`), Zod validation issues, and PostgreSQL SQLSTATE codes:
+
+| Layer / Condition | HTTP Status | Behavior |
+|-------------------|-------------|----------|
+| Zod validation / malformed UUID (`22P02`) / FK error (`23503`) | `400` | `{ error, details? }` |
+| Auth / expired or revoked token | `401` | `{ error }` (`api-client` auto-refreshes once, then clears session) |
+| RBAC `requireRole(...)` mismatch | `403` | `{ error }` |
+| RLS / not found | `404` | `{ error }` when row invisible or missing |
+| Unique violation (`23505`) / stock check (`23514`) / duplicate SKU | `409` | `{ error }` |
+| SaaS plan limit exceeded | `403` / `402` | `PlanLimitError` |
+| Auth rate limiting (`@fastify/rate-limit`) | `429` | `{ error }` |
 
 ---
 
