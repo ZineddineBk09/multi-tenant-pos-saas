@@ -3,8 +3,10 @@ import type {
   Category,
   Location,
   Order,
+  OrderItem,
   Payment,
   Product,
+  Refund,
   Tenant,
   User,
 } from "@pos/types";
@@ -12,9 +14,11 @@ import type {
   cashShifts as cashShiftsTable,
   categories as categoriesTable,
   locations as locationsTable,
+  orderItems as orderItemsTable,
   orders as ordersTable,
   payments as paymentsTable,
   products as productsTable,
+  refunds as refundsTable,
   tenants as tenantsTable,
   users as usersTable,
 } from "@pos/database";
@@ -25,8 +29,10 @@ type DbUser = typeof usersTable.$inferSelect;
 type DbCategory = typeof categoriesTable.$inferSelect;
 type DbProduct = typeof productsTable.$inferSelect;
 type DbOrder = typeof ordersTable.$inferSelect;
+type DbOrderItem = typeof orderItemsTable.$inferSelect;
 type DbPayment = typeof paymentsTable.$inferSelect;
 type DbCashShift = typeof cashShiftsTable.$inferSelect;
+type DbRefund = typeof refundsTable.$inferSelect;
 
 export function mapTenant(row: DbTenant): Tenant {
   return {
@@ -98,6 +104,20 @@ export function mapProduct(
   };
 }
 
+export function mapOrderItem(row: DbOrderItem): OrderItem {
+  return {
+    id: row.id,
+    orderId: row.orderId,
+    productId: row.productId,
+    tenantId: row.tenantId,
+    quantity: row.quantity,
+    refundedQty: row.refundedQty,
+    unitPrice: row.unitPrice,
+    discountCents: row.discountCents,
+    productName: row.productName,
+  };
+}
+
 export function mapOrder(row: DbOrder): Order {
   return {
     id: row.id,
@@ -107,8 +127,25 @@ export function mapOrder(row: DbOrder): Order {
     cashierId: row.cashierId,
     status: row.status,
     subtotal: row.subtotal,
+    discountCents: row.discountCents,
     tax: row.tax,
     total: row.total,
+    refundedAmountCents: row.refundedAmountCents,
+    voidReason: row.voidReason,
+    cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+export function mapRefund(row: DbRefund): Refund {
+  return {
+    id: row.id,
+    tenantId: row.tenantId,
+    orderId: row.orderId,
+    actorId: row.actorId,
+    amountCents: row.amountCents,
+    method: row.method,
+    reason: row.reason,
     createdAt: row.createdAt.toISOString(),
   };
 }

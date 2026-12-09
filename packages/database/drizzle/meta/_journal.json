@@ -57,6 +57,13 @@
       "when": 1796829036169,
       "tag": "0007_strong_miracleman",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1796845371075,
+      "tag": "0008_dazzling_lord_hawal",
+      "breakpoints": true
     }
   ]
 }

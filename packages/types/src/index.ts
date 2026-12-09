@@ -18,7 +18,12 @@ export const PLAN_LIMITS: Record<string, PlanLimits> = {
   enterprise: { maxLocations: 100, maxProducts: 100000, maxUsers: 1000 },
 };
 
-export type OrderStatus = "pending" | "completed" | "cancelled";
+export type OrderStatus =
+  | "pending"
+  | "completed"
+  | "cancelled"
+  | "refunded"
+  | "partially_refunded";
 
 export type PaymentMethod = "cash" | "card" | "other";
 
@@ -108,8 +113,21 @@ export interface OrderItem {
   productId: string;
   tenantId: string;
   quantity: number;
+  refundedQty: number;
   unitPrice: string;
+  discountCents: number;
   productName: string;
+}
+
+export interface Refund {
+  id: string;
+  tenantId: string;
+  orderId: string;
+  actorId: string;
+  amountCents: number;
+  method: PaymentMethod;
+  reason: string;
+  createdAt: string;
 }
 
 export interface Payment {
@@ -148,11 +166,16 @@ export interface Order {
   cashierId: string;
   status: OrderStatus;
   subtotal: string;
+  discountCents: number;
   tax: string;
   total: string;
+  refundedAmountCents: number;
+  voidReason: string | null;
+  cancelledAt: string | null;
   createdAt: string;
   items?: OrderItem[];
   payments?: Payment[];
+  refunds?: Refund[];
 }
 
 export interface AuthResponse {

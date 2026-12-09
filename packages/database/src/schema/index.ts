@@ -21,6 +21,8 @@ export const orderStatusEnum = pgEnum("order_status", [
   "pending",
   "completed",
   "cancelled",
+  "refunded",
+  "partially_refunded",
 ]);
 export const paymentMethodEnum = pgEnum("payment_method", ["cash", "card", "other"]);
 export const shiftStatusEnum = pgEnum("shift_status", ["open", "closed"]);
@@ -225,8 +227,12 @@ export const orders = pgTable(
       .references(() => users.id),
     status: orderStatusEnum("status").notNull().default("pending"),
     subtotal: numeric("subtotal", { precision: 10, scale: 2 }).notNull(),
+    discountCents: integer("discount_cents").notNull().default(0),
     tax: numeric("tax", { precision: 10, scale: 2 }).notNull(),
     total: numeric("total", { precision: 10, scale: 2 }).notNull(),
+    refundedAmountCents: integer("refunded_amount_cents").notNull().default(0),
+    voidReason: text("void_reason"),
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -255,7 +261,9 @@ export const orderItems = pgTable(
       .notNull()
       .references(() => tenants.id, { onDelete: "cascade" }),
     quantity: integer("quantity").notNull(),
+    refundedQty: integer("refunded_qty").notNull().default(0),
     unitPrice: numeric("unit_price", { precision: 10, scale: 2 }).notNull(),
+    discountCents: integer("discount_cents").notNull().default(0),
     productName: text("product_name").notNull(),
   },
   (table) => [
@@ -298,6 +306,34 @@ export const payments = pgTable(
       columns: [table.tenantId, table.orderId],
       foreignColumns: [orders.tenantId, orders.id],
       name: "payments_tenant_order_fk",
+    }).onDelete("cascade"),
+  ],
+);
+
+export const refunds = pgTable(
+  "refunds",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id, { onDelete: "cascade" }),
+    orderId: uuid("order_id")
+      .notNull()
+      .references(() => orders.id, { onDelete: "cascade" }),
+    actorId: uuid("actor_id")
+      .notNull()
+      .references(() => users.id),
+    amountCents: integer("amount_cents").notNull(),
+    method: paymentMethodEnum("method").notNull(),
+    reason: text("reason").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("refunds_order_id_idx").on(table.orderId),
+    foreignKey({
+      columns: [table.tenantId, table.orderId],
+      foreignColumns: [orders.tenantId, orders.id],
+      name: "refunds_tenant_order_fk",
     }).onDelete("cascade"),
   ],
 );

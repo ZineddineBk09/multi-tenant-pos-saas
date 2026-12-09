@@ -750,4 +750,136 @@ describe("POS API integration: RLS, RBAC, Auth & Inventory Concurrency", () => {
     expect(closeRes.json().expectedCashCents).toBe(10600);
     expect(closeRes.json().varianceCents).toBe(-50);
   });
+
+  it("supports order history, discounts, manager-only voids, and partial/full refunds with stock restock", async () => {
+    const loginOwner = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: `owner-${suffix}@a.test`,
+        password: "test-pass-1234",
+        tenantSlug: tenantASlug,
+      },
+    });
+    const ownerCookies = extractCookies(loginOwner.cookies);
+
+    const loginCashier = await app.inject({
+      method: "POST",
+      url: "/auth/login",
+      payload: {
+        email: `cashier-${suffix}@a.test`,
+        password: "test-pass-1234",
+        tenantSlug: tenantASlug,
+      },
+    });
+    const cashierCookies = extractCookies(loginCashier.cookies);
+
+    // Reset Tenant A tax to 0% for crisp math in this test, or test with 10% (20.00 - 2.00 discount = 18.00 + 1.80 tax = 19.80)
+    const pRes = await app.inject({
+      method: "POST",
+      url: "/products",
+      cookies: ownerCookies,
+      payload: {
+        name: "Refundable Jacket",
+        sku: `RFND-${suffix}`,
+        price: "10.00",
+        stockQty: 10,
+      },
+    });
+    expect(pRes.statusCode).toBe(201);
+    const prodId = pRes.json().id;
+
+    // Order 2 units ($20.00) with $2.00 (200 cents) order discount -> $18.00 + 10% tax ($1.80) = $19.80
+    const orderRes = await app.inject({
+      method: "POST",
+      url: "/orders",
+      cookies: cashierCookies,
+      payload: {
+        discountCents: 200,
+        items: [{ productId: prodId, quantity: 2 }],
+      },
+    });
+    expect(orderRes.statusCode).toBe(201);
+    const ord = orderRes.json();
+    expect(ord.subtotal).toBe("18.00");
+    expect(ord.discountCents).toBe(200);
+    expect(ord.tax).toBe("1.80");
+    expect(ord.total).toBe("19.80");
+
+    // Order history lists the order
+    const listRes = await app.inject({
+      method: "GET",
+      url: "/orders?limit=10&offset=0",
+      cookies: cashierCookies,
+    });
+    expect(listRes.statusCode).toBe(200);
+    expect(listRes.json().data.some((o: { id: string }) => o.id === ord.id)).toBe(true);
+
+    // Cashier cannot refund or void (403)
+    const cashierRefund = await app.inject({
+      method: "POST",
+      url: `/orders/${ord.id}/refund`,
+      cookies: cashierCookies,
+      payload: {
+        items: [{ orderItemId: ord.items[0].id, quantity: 1 }],
+        reason: "Unauthorized",
+      },
+    });
+    expect(cashierRefund.statusCode).toBe(403);
+
+    // Manager/Owner partially refunds 1 of 2 units -> stock goes 8 -> 9, status becomes partially_refunded
+    const partRefund = await app.inject({
+      method: "POST",
+      url: `/orders/${ord.id}/refund`,
+      cookies: ownerCookies,
+      payload: {
+        items: [{ orderItemId: ord.items[0].id, quantity: 1 }],
+        method: "cash",
+        reason: "Customer returned 1",
+      },
+    });
+    expect(partRefund.statusCode).toBe(200);
+    expect(partRefund.json().status).toBe("partially_refunded");
+    expect(partRefund.json().refundedAmountCents).toBe(990);
+
+    // Remaining 1 unit refunded -> status becomes refunded, stock back to 10
+    const fullRefund = await app.inject({
+      method: "POST",
+      url: `/orders/${ord.id}/refund`,
+      cookies: ownerCookies,
+      payload: {
+        items: [{ orderItemId: ord.items[0].id, quantity: 1 }],
+        method: "cash",
+        reason: "Customer returned remaining",
+      },
+    });
+    expect(fullRefund.statusCode).toBe(200);
+    expect(fullRefund.json().status).toBe("refunded");
+    expect(fullRefund.json().refundedAmountCents).toBe(1980);
+
+    // Create a second order and void it -> stock drops 10 -> 9 -> 10, status becomes cancelled
+    const voidOrd = await app.inject({
+      method: "POST",
+      url: "/orders",
+      cookies: ownerCookies,
+      payload: { items: [{ productId: prodId, quantity: 1 }] },
+    });
+    expect(voidOrd.statusCode).toBe(201);
+
+    const voidRes = await app.inject({
+      method: "POST",
+      url: `/orders/${voidOrd.json().id}/void`,
+      cookies: ownerCookies,
+      payload: { reason: "Mistaken ring-up" },
+    });
+    expect(voidRes.statusCode).toBe(200);
+    expect(voidRes.json().status).toBe("cancelled");
+
+    const prodAfter = await app.inject({
+      method: "GET",
+      url: `/products/${prodId}`,
+      cookies: ownerCookies,
+    });
+    expect(prodAfter.json().stockQty).toBe(10);
+  });
 });

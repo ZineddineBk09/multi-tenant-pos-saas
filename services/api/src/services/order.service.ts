@@ -5,15 +5,19 @@ import {
   cashShifts,
   db,
   type DbTransaction,
+  desc,
   eq,
-  idempotencyKeys,
+  gte,
   inArray,
+  idempotencyKeys,
   inventoryMovements,
   isNull,
+  lte,
   orderItems,
   orders,
   payments,
   products,
+  refunds,
   sql,
   tenants,
 } from "@pos/database";
@@ -22,8 +26,10 @@ import {
   centsToDecimalString,
   DEFAULT_TAX_RATE_BPS,
   type Order,
+  type OrderStatus,
   parsePriceToCents,
   type PaymentMethod,
+  type UserRole,
 } from "@pos/types";
 import {
   BadRequestError,
@@ -31,7 +37,7 @@ import {
   InsufficientStockError,
   NotFoundError,
 } from "../lib/errors.js";
-import { mapOrder, mapPayment } from "../lib/mappers.js";
+import { mapOrder, mapOrderItem, mapPayment, mapRefund } from "../lib/mappers.js";
 import { TenantService } from "./tenant.service.js";
 
 export interface PaymentInput {
@@ -46,7 +52,8 @@ export interface CreateOrderInput {
   cashierId: string;
   locationId?: string;
   shiftId?: string;
-  items: Array<{ productId: string; quantity: number }>;
+  items: Array<{ productId: string; quantity: number; discountCents?: number }>;
+  discountCents?: number;
   payments?: PaymentInput[];
   taxRateBps?: number;
   taxInclusive?: boolean;
@@ -61,6 +68,7 @@ export class OrderService {
             JSON.stringify({
               locationId: input.locationId ?? null,
               shiftId: input.shiftId ?? null,
+              discountCents: input.discountCents ?? 0,
               items: [...input.items].sort((a, b) => a.productId.localeCompare(b.productId)),
               payments: input.payments ?? null,
             }),
@@ -121,15 +129,16 @@ export class OrderService {
       resolvedShiftId = openShift?.id ?? null;
     }
 
-    const aggregatedQty = new Map<string, number>();
+    const aggregated = new Map<string, { quantity: number; discountCents: number }>();
     for (const item of input.items) {
-      aggregatedQty.set(
-        item.productId,
-        (aggregatedQty.get(item.productId) ?? 0) + item.quantity,
-      );
+      const prev = aggregated.get(item.productId) ?? { quantity: 0, discountCents: 0 };
+      aggregated.set(item.productId, {
+        quantity: prev.quantity + item.quantity,
+        discountCents: prev.discountCents + (item.discountCents ?? 0),
+      });
     }
 
-    const sortedProductIds = [...aggregatedQty.keys()].sort();
+    const sortedProductIds = [...aggregated.keys()].sort();
     const lockedProducts = await tx
       .select()
       .from(products)
@@ -139,16 +148,17 @@ export class OrderService {
 
     const productById = new Map(lockedProducts.map((p) => [p.id, p]));
 
-    let subtotalCents = 0;
+    let grossLinesCents = 0;
     const lineItems: Array<{
       productId: string;
       quantity: number;
       unitPrice: string;
+      discountCents: number;
       productName: string;
     }> = [];
 
     for (const productId of sortedProductIds) {
-      const quantity = aggregatedQty.get(productId)!;
+      const { quantity, discountCents: lineDiscount } = aggregated.get(productId)!;
       const product = productById.get(productId);
 
       if (!product) {
@@ -160,21 +170,36 @@ export class OrderService {
       }
 
       const unitPriceCents = parsePriceToCents(product.price);
-      subtotalCents += unitPriceCents * quantity;
+      const lineGross = unitPriceCents * quantity;
+      if (lineDiscount > lineGross) {
+        throw new BadRequestError(`Discount exceeds line total for ${product.name}`);
+      }
+      grossLinesCents += lineGross - lineDiscount;
 
       lineItems.push({
         productId: product.id,
         quantity,
         unitPrice: product.price,
+        discountCents: lineDiscount,
         productName: product.name,
       });
     }
 
+    const orderDiscountCents = input.discountCents ?? 0;
+    if (orderDiscountCents > grossLinesCents) {
+      throw new BadRequestError("Order discount cannot exceed subtotal");
+    }
+
+    const discountedTotalPreTax = grossLinesCents - orderDiscountCents;
     const taxRateBps = input.taxRateBps ?? tenantCfg?.taxRateBps ?? DEFAULT_TAX_RATE_BPS;
     const taxInclusive = input.taxInclusive ?? tenantCfg?.taxInclusive ?? false;
-    const taxCents = calculateTaxCents(subtotalCents, taxRateBps, taxInclusive);
-    const netSubtotalCents = taxInclusive ? subtotalCents - taxCents : subtotalCents;
-    const totalCents = taxInclusive ? subtotalCents : subtotalCents + taxCents;
+    const taxCents = calculateTaxCents(discountedTotalPreTax, taxRateBps, taxInclusive);
+    const netSubtotalCents = taxInclusive
+      ? discountedTotalPreTax - taxCents
+      : discountedTotalPreTax;
+    const totalCents = taxInclusive
+      ? discountedTotalPreTax
+      : discountedTotalPreTax + taxCents;
 
     const requestedPayments: PaymentInput[] = input.payments?.length
       ? input.payments
@@ -210,6 +235,9 @@ export class OrderService {
       };
     });
 
+    const totalDiscountCents =
+      orderDiscountCents + lineItems.reduce((sum, l) => sum + l.discountCents, 0);
+
     const [order] = await tx
       .insert(orders)
       .values({
@@ -219,6 +247,7 @@ export class OrderService {
         cashierId: input.cashierId,
         status: "completed",
         subtotal: centsToDecimalString(netSubtotalCents),
+        discountCents: totalDiscountCents,
         tax: centsToDecimalString(taxCents),
         total: centsToDecimalString(totalCents),
       })
@@ -226,16 +255,20 @@ export class OrderService {
 
     if (!order) throw new Error("Failed to create order");
 
-    await tx.insert(orderItems).values(
-      lineItems.map((item) => ({
-        orderId: order.id,
-        tenantId: input.tenantId,
-        productId: item.productId,
-        quantity: item.quantity,
-        unitPrice: item.unitPrice,
-        productName: item.productName,
-      })),
-    );
+    const insertedItems = await tx
+      .insert(orderItems)
+      .values(
+        lineItems.map((item) => ({
+          orderId: order.id,
+          tenantId: input.tenantId,
+          productId: item.productId,
+          quantity: item.quantity,
+          unitPrice: item.unitPrice,
+          discountCents: item.discountCents,
+          productName: item.productName,
+        })),
+      )
+      .returning();
 
     const insertedPayments = await tx
       .insert(payments)
@@ -293,23 +326,11 @@ export class OrderService {
       })),
     );
 
-    const items = await tx
-      .select()
-      .from(orderItems)
-      .where(eq(orderItems.orderId, order.id));
-
     const orderDto: Order = {
       ...mapOrder(order),
-      items: items.map((item) => ({
-        id: item.id,
-        orderId: item.orderId,
-        productId: item.productId,
-        tenantId: item.tenantId,
-        quantity: item.quantity,
-        unitPrice: item.unitPrice,
-        productName: item.productName,
-      })),
+      items: insertedItems.map(mapOrderItem),
       payments: insertedPayments.map(mapPayment),
+      refunds: [],
     };
 
     if (input.idempotencyKey && requestHash) {
@@ -325,27 +346,319 @@ export class OrderService {
     return orderDto;
   }
 
+  static async listOrders(
+    tx: DbTransaction,
+    actorId: string,
+    actorRole: UserRole,
+    params: {
+      status?: OrderStatus;
+      from?: string;
+      to?: string;
+      limit: number;
+      offset: number;
+    },
+  ): Promise<{ data: Order[]; total: number }> {
+    const conditions = [];
+    if (actorRole === "cashier") {
+      conditions.push(eq(orders.cashierId, actorId));
+    }
+    if (params.status) {
+      conditions.push(eq(orders.status, params.status));
+    }
+    if (params.from) {
+      conditions.push(gte(orders.createdAt, new Date(params.from)));
+    }
+    if (params.to) {
+      conditions.push(lte(orders.createdAt, new Date(params.to)));
+    }
+
+    const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
+
+    const [rows, countRows] = await Promise.all([
+      tx
+        .select()
+        .from(orders)
+        .where(whereClause)
+        .orderBy(desc(orders.createdAt))
+        .limit(params.limit)
+        .offset(params.offset),
+      tx
+        .select({ total: sql<number>`count(*)::int` })
+        .from(orders)
+        .where(whereClause),
+    ]);
+
+    return {
+      data: rows.map(mapOrder),
+      total: countRows[0]?.total ?? 0,
+    };
+  }
+
   static async getOrderById(tx: DbTransaction, id: string): Promise<Order | null> {
     const [order] = await tx.select().from(orders).where(eq(orders.id, id)).limit(1);
     if (!order) return null;
 
-    const [items, orderPayments] = await Promise.all([
+    const [items, orderPayments, orderRefunds] = await Promise.all([
       tx.select().from(orderItems).where(eq(orderItems.orderId, id)),
       tx.select().from(payments).where(eq(payments.orderId, id)),
+      tx.select().from(refunds).where(eq(refunds.orderId, id)),
     ]);
 
     return {
       ...mapOrder(order),
-      items: items.map((item) => ({
-        id: item.id,
-        orderId: item.orderId,
-        productId: item.productId,
-        tenantId: item.tenantId,
-        quantity: item.quantity,
-        unitPrice: item.unitPrice,
-        productName: item.productName,
-      })),
+      items: items.map(mapOrderItem),
       payments: orderPayments.map(mapPayment),
+      refunds: orderRefunds.map(mapRefund),
     };
+  }
+
+  static async voidOrder(
+    tx: DbTransaction,
+    tenantId: string,
+    actorId: string,
+    orderId: string,
+    reason: string,
+  ): Promise<Order> {
+    const [order] = await tx
+      .select()
+      .from(orders)
+      .where(eq(orders.id, orderId))
+      .for("update")
+      .limit(1);
+
+    if (!order) throw new NotFoundError("Order not found");
+    if (order.status === "cancelled" || order.status === "refunded") {
+      throw new ConflictError(`Order is already ${order.status}`);
+    }
+    if (order.refundedAmountCents > 0) {
+      throw new ConflictError("Partially refunded orders must be refunded, not voided");
+    }
+
+    const [items, origPayments] = await Promise.all([
+      tx.select().from(orderItems).where(eq(orderItems.orderId, orderId)),
+      tx.select().from(payments).where(eq(payments.orderId, orderId)),
+    ]);
+
+    const now = new Date();
+    const [updated] = await tx
+      .update(orders)
+      .set({
+        status: "cancelled",
+        voidReason: reason,
+        cancelledAt: now,
+      })
+      .where(eq(orders.id, orderId))
+      .returning();
+
+    if (items.length > 0) {
+      const valueTuples = sql.join(
+        items.map((item) => sql`(${item.productId}::uuid, ${item.quantity}::int)`),
+        sql`, `,
+      );
+      await tx.execute(sql`
+        UPDATE products AS p
+        SET stock_qty = p.stock_qty + v.qty,
+            updated_at = NOW()
+        FROM (VALUES ${valueTuples}) AS v(id, qty)
+        WHERE p.id = v.id
+      `);
+
+      if (order.locationId) {
+        await tx.execute(sql`
+          UPDATE inventory_levels AS il
+          SET stock_qty = il.stock_qty + v.qty,
+              updated_at = NOW()
+          FROM (VALUES ${valueTuples}) AS v(id, qty)
+          WHERE il.product_id = v.id
+            AND il.location_id = ${order.locationId}::uuid
+        `);
+      }
+
+      await tx.insert(inventoryMovements).values(
+        items.map((item) => ({
+          tenantId,
+          locationId: order.locationId,
+          productId: item.productId,
+          actorId,
+          orderId: order.id,
+          delta: item.quantity,
+          reason: `Void #${order.id.slice(0, 8)}: ${reason}`,
+        })),
+      );
+    }
+
+    if (origPayments.length > 0) {
+      await tx.insert(payments).values(
+        origPayments.map((p) => ({
+          tenantId,
+          orderId: order.id,
+          shiftId: p.shiftId,
+          method: p.method,
+          amountCents: -p.amountCents,
+          tenderedCents: null,
+          changeCents: 0,
+          externalRef: `void:${p.id}`,
+        })),
+      );
+    }
+
+    const full = await OrderService.getOrderById(tx, updated!.id);
+    return full!;
+  }
+
+  static async refundOrder(
+    tx: DbTransaction,
+    tenantId: string,
+    actorId: string,
+    orderId: string,
+    input: {
+      items: Array<{ orderItemId: string; quantity: number }>;
+      method: PaymentMethod;
+      reason: string;
+    },
+  ): Promise<Order> {
+    const [order] = await tx
+      .select()
+      .from(orders)
+      .where(eq(orders.id, orderId))
+      .for("update")
+      .limit(1);
+
+    if (!order) throw new NotFoundError("Order not found");
+    if (order.status === "cancelled" || order.status === "refunded") {
+      throw new ConflictError(`Cannot refund an order that is ${order.status}`);
+    }
+
+    const items = await tx
+      .select()
+      .from(orderItems)
+      .where(eq(orderItems.orderId, orderId))
+      .for("update");
+
+    const itemById = new Map(items.map((i) => [i.id, i]));
+    const orderTotalCents = parsePriceToCents(order.total);
+    const totalLineNetCents = items.reduce(
+      (sum, i) => sum + (parsePriceToCents(i.unitPrice) * i.quantity - i.discountCents),
+      0,
+    );
+
+    const requestedById = new Map<string, number>();
+    for (const reqItem of input.items) {
+      requestedById.set(
+        reqItem.orderItemId,
+        (requestedById.get(reqItem.orderItemId) ?? 0) + reqItem.quantity,
+      );
+    }
+
+    let refundLineShareCents = 0;
+    const restockItems: Array<{ orderItemId: string; productId: string; qty: number }> = [];
+
+    for (const [orderItemId, qty] of requestedById.entries()) {
+      const item = itemById.get(orderItemId);
+      if (!item) throw new NotFoundError(`Order item ${orderItemId} not found`);
+      const remainingQty = item.quantity - item.refundedQty;
+      if (qty > remainingQty) {
+        throw new BadRequestError(
+          `Refund quantity (${qty}) exceeds remaining quantity (${remainingQty}) for ${item.productName}`,
+        );
+      }
+
+      const lineNet = parsePriceToCents(item.unitPrice) * item.quantity - item.discountCents;
+      refundLineShareCents += Math.round((lineNet * qty) / item.quantity);
+      restockItems.push({ orderItemId: item.id, productId: item.productId, qty });
+    }
+
+    // Check if this completes refunding every remaining unit on the order
+    const allUnitsAfter = items.every((item) => {
+      const addQty = requestedById.get(item.id) ?? 0;
+      return item.refundedQty + addQty === item.quantity;
+    });
+
+    const remainingRefundable = orderTotalCents - order.refundedAmountCents;
+    let refundAmountCents = allUnitsAfter
+      ? remainingRefundable
+      : totalLineNetCents > 0
+        ? Math.round((orderTotalCents * refundLineShareCents) / totalLineNetCents)
+        : 0;
+
+    refundAmountCents = Math.min(remainingRefundable, Math.max(0, refundAmountCents));
+    const newRefundedTotal = order.refundedAmountCents + refundAmountCents;
+    const nextStatus: OrderStatus =
+      newRefundedTotal >= orderTotalCents ? "refunded" : "partially_refunded";
+
+    for (const r of restockItems) {
+      await tx
+        .update(orderItems)
+        .set({ refundedQty: sql`${orderItems.refundedQty} + ${r.qty}` })
+        .where(eq(orderItems.id, r.orderItemId));
+    }
+
+    await tx
+      .update(orders)
+      .set({
+        refundedAmountCents: newRefundedTotal,
+        status: nextStatus,
+      })
+      .where(eq(orders.id, orderId));
+
+    const valueTuples = sql.join(
+      restockItems.map((r) => sql`(${r.productId}::uuid, ${r.qty}::int)`),
+      sql`, `,
+    );
+    await tx.execute(sql`
+      UPDATE products AS p
+      SET stock_qty = p.stock_qty + v.qty,
+          updated_at = NOW()
+      FROM (VALUES ${valueTuples}) AS v(id, qty)
+      WHERE p.id = v.id
+    `);
+
+    if (order.locationId) {
+      await tx.execute(sql`
+        UPDATE inventory_levels AS il
+        SET stock_qty = il.stock_qty + v.qty,
+            updated_at = NOW()
+        FROM (VALUES ${valueTuples}) AS v(id, qty)
+        WHERE il.product_id = v.id
+          AND il.location_id = ${order.locationId}::uuid
+      `);
+    }
+
+    await tx.insert(inventoryMovements).values(
+      restockItems.map((r) => ({
+        tenantId,
+        locationId: order.locationId,
+        productId: r.productId,
+        actorId,
+        orderId: order.id,
+        delta: r.qty,
+        reason: `Refund #${order.id.slice(0, 8)}: ${input.reason}`,
+      })),
+    );
+
+    if (refundAmountCents > 0) {
+      await tx.insert(refunds).values({
+        tenantId,
+        orderId: order.id,
+        actorId,
+        amountCents: refundAmountCents,
+        method: input.method,
+        reason: input.reason,
+      });
+
+      await tx.insert(payments).values({
+        tenantId,
+        orderId: order.id,
+        shiftId: order.shiftId,
+        method: input.method,
+        amountCents: -refundAmountCents,
+        tenderedCents: null,
+        changeCents: 0,
+        externalRef: `refund:${order.id}`,
+      });
+    }
+
+    const full = await OrderService.getOrderById(tx, order.id);
+    return full!;
   }
 }
