@@ -8,7 +8,14 @@ import type { AuthResponse } from "@pos/types";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@pos/ui";
 
 function resolveTenantSlugFromHost(hostname: string): string | null {
-  if (hostname === "localhost" || hostname === "127.0.0.1" || /^\d+\.\d+\.\d+\.\d+$/.test(hostname)) {
+  if (
+    isDemoMode() ||
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    /^\d+\.\d+\.\d+\.\d+$/.test(hostname) ||
+    hostname.endsWith(".netlify.app") ||
+    hostname.endsWith(".vercel.app")
+  ) {
     return null;
   }
   const parts = hostname.split(".");
@@ -69,6 +76,8 @@ export default function LoginPage() {
               <Label htmlFor="tenant">Store Slug</Label>
               <Input
                 id="tenant"
+                name="tenantSlug"
+                autoComplete="organization"
                 value={tenantSlug}
                 onChange={(e) => setTenantSlug(e.target.value)}
                 placeholder="e.g. acme-retail"
@@ -80,7 +89,9 @@ export default function LoginPage() {
               <Label htmlFor="email">Email</Label>
               <Input
                 id="email"
+                name="email"
                 type="email"
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 required
@@ -90,7 +101,9 @@ export default function LoginPage() {
               <Label htmlFor="password">Password</Label>
               <Input
                 id="password"
+                name="password"
                 type="password"
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 required
