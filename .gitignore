@@ -10,3 +10,5 @@ coverage
 .vercel
 .netlify
 *.tsbuildinfo
+playwright-report
+test-results

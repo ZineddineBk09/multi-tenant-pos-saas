@@ -21,6 +21,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @pos/web lint
       - run: pnpm --filter @pos/web build
+      - name: Deploy to Netlify
+        if: ${{ secrets.NETLIFY_AUTH_TOKEN != '' }}
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+          NETLIFY_SITE_ID: ${{ secrets.NETLIFY_WEB_SITE_ID || '0ab852c6-b461-4a50-aff2-f7b46608cc39' }}
+        run: npx --yes netlify-cli@27.17.0 deploy --site "$NETLIFY_SITE_ID" --filter @pos/web --context production --prod --auth "$NETLIFY_AUTH_TOKEN"
       - name: Deploy to Vercel
         if: ${{ secrets.VERCEL_TOKEN != '' && secrets.VERCEL_ORG_ID != '' && secrets.VERCEL_WEB_PROJECT_ID != '' }}
         env:
