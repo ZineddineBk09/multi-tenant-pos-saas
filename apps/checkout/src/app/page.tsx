@@ -9,6 +9,7 @@ import {
   formatCurrency,
   parsePriceToCents,
   type CashShift,
+  type Customer,
   type Order,
   type PaymentMethod,
   type Product,
@@ -38,6 +39,7 @@ interface QueuedOrder {
   idempotencyKey: string;
   payload: {
     discountCents: number;
+    customerId?: string;
     items: Array<{ productId: string; quantity: number }>;
     payments: Array<{
       method: PaymentMethod;
@@ -75,6 +77,14 @@ export default function CheckoutPage() {
   const [closeShiftDialog, setCloseShiftDialog] = useState(false);
   const [countedCashInput, setCountedCashInput] = useState("");
   const [shiftNotes, setShiftNotes] = useState("");
+
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [selectedCustomerId, setSelectedCustomerId] = useState("");
+  const [customerDialogOpen, setCustomerDialogOpen] = useState(false);
+  const [custName, setCustName] = useState("");
+  const [custEmail, setCustEmail] = useState("");
+  const [custPhone, setCustPhone] = useState("");
+  const [custTaxExempt, setCustTaxExempt] = useState(false);
 
   const currency = tenant?.currency ?? "USD";
   const locale = tenant?.locale ?? "en-US";
@@ -152,11 +162,13 @@ export default function CheckoutPage() {
           // Ignore malformed storage
         }
 
-        const [shiftRes, prodRes] = await Promise.all([
+        const [shiftRes, prodRes, custRes] = await Promise.all([
           apiFetch<{ shift: CashShift | null }>("/shifts/current").catch(() => ({ shift: null })),
           apiFetch<{ data: Product[] }>("/products?limit=100").catch(() => null),
+          apiFetch<{ data: Customer[] }>("/customers").catch(() => ({ data: [] })),
         ]);
         setShift(shiftRes.shift);
+        setCustomers(custRes.data);
         if (prodRes) {
           setCatalog(prodRes.data);
           try {
@@ -284,8 +296,11 @@ export default function CheckoutPage() {
   } catch {
     discountCents = 0;
   }
+  const selectedCustomer = customers.find((c) => c.id === selectedCustomerId) ?? null;
   const discountedCents = grossCents - discountCents;
-  const taxCents = calculateTaxCents(discountedCents, taxRateBps, taxInclusive);
+  const taxCents = selectedCustomer?.taxExempt
+    ? 0
+    : calculateTaxCents(discountedCents, taxRateBps, taxInclusive);
   const netSubtotalCents = taxInclusive ? discountedCents - taxCents : discountedCents;
   const totalCents = taxInclusive ? discountedCents : discountedCents + taxCents;
 
@@ -353,6 +368,7 @@ export default function CheckoutPage() {
 
     const payload = {
       discountCents,
+      ...(selectedCustomerId ? { customerId: selectedCustomerId } : {}),
       items: cart.map((item) => ({
         productId: item.product.id,
         quantity: item.quantity,
@@ -392,7 +408,11 @@ export default function CheckoutPage() {
       setDiscountInput("");
       setCashTenderedInput("");
       setSplitCashInput("");
+      setSelectedCustomerId("");
       setIdempotencyKey(null);
+      apiFetch<{ data: Customer[] }>("/customers")
+        .then((res) => setCustomers(res.data))
+        .catch(() => {});
     } catch (err) {
       setError(err instanceof Error ? err.message : "Checkout failed");
     } finally {
@@ -411,6 +431,7 @@ export default function CheckoutPage() {
     isOnline,
     queueStorageKey,
     queuedOrders,
+    selectedCustomerId,
   ]);
 
   // Global POS keyboard shortcuts: F2 focuses barcode/search, F9 completes sale
@@ -462,6 +483,31 @@ export default function CheckoutPage() {
       setCloseShiftDialog(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to close shift");
+    }
+  }
+
+  async function handleCreateCustomer(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    try {
+      const created = await apiFetch<Customer>("/customers", {
+        method: "POST",
+        body: JSON.stringify({
+          name: custName,
+          email: custEmail.trim() || null,
+          phone: custPhone.trim() || null,
+          taxExempt: custTaxExempt,
+        }),
+      });
+      setCustomers((prev) => [...prev, created]);
+      setSelectedCustomerId(created.id);
+      setCustName("");
+      setCustEmail("");
+      setCustPhone("");
+      setCustTaxExempt(false);
+      setCustomerDialogOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create customer");
     }
   }
 
@@ -641,7 +687,32 @@ export default function CheckoutPage() {
         <div>
           <Card>
             <CardHeader>
-              <CardTitle>Cart ({cart.length})</CardTitle>
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle>Cart ({cart.length})</CardTitle>
+                <Button size="sm" variant="outline" onClick={() => setCustomerDialogOpen(true)}>
+                  + Customer
+                </Button>
+              </div>
+              <div className="mt-2 space-y-1">
+                <Select
+                  aria-label="Select customer"
+                  value={selectedCustomerId}
+                  onChange={(e) => setSelectedCustomerId(e.target.value)}
+                >
+                  <option value="">Walk-in Customer</option>
+                  {customers.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.loyaltyPoints} pts{c.taxExempt ? " · Tax-Exempt" : ""})
+                    </option>
+                  ))}
+                </Select>
+                {selectedCustomer && (
+                  <div className="flex gap-1.5 pt-1">
+                    <Badge variant="default">{selectedCustomer.loyaltyPoints} pts</Badge>
+                    {selectedCustomer.taxExempt && <Badge variant="success">Tax-Exempt</Badge>}
+                  </div>
+                )}
+              </div>
             </CardHeader>
             <CardContent>
               {cart.length === 0 ? (
@@ -809,6 +880,48 @@ export default function CheckoutPage() {
           </div>
           <Button type="submit" className="w-full">
             Close & Reconcile Shift
+          </Button>
+        </form>
+      </Dialog>
+
+      <Dialog open={customerDialogOpen} onClose={() => setCustomerDialogOpen(false)} title="New Customer">
+        <form onSubmit={handleCreateCustomer} className="space-y-4">
+          <div>
+            <Label htmlFor="cust-name">Full Name</Label>
+            <Input
+              id="cust-name"
+              value={custName}
+              onChange={(e) => setCustName(e.target.value)}
+              required
+            />
+          </div>
+          <div>
+            <Label htmlFor="cust-email">Email (Optional)</Label>
+            <Input
+              id="cust-email"
+              type="email"
+              value={custEmail}
+              onChange={(e) => setCustEmail(e.target.value)}
+            />
+          </div>
+          <div>
+            <Label htmlFor="cust-phone">Phone (Optional)</Label>
+            <Input
+              id="cust-phone"
+              value={custPhone}
+              onChange={(e) => setCustPhone(e.target.value)}
+            />
+          </div>
+          <label className="flex items-center gap-2 text-sm text-slate-700">
+            <input
+              type="checkbox"
+              checked={custTaxExempt}
+              onChange={(e) => setCustTaxExempt(e.target.checked)}
+            />
+            Tax-exempt customer
+          </label>
+          <Button type="submit" className="w-full">
+            Save Customer
           </Button>
         </form>
       </Dialog>

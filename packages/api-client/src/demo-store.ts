@@ -1106,27 +1106,98 @@ function handleOrderAndShiftRoutes(
     requireRole(user, "owner", "manager");
     const order = db.orders.find((o) => o.id === refundMatch[1] && o.tenantId === tenant.id);
     if (!order) throw new DemoApiError("Order not found", 404);
-    const body = parseJsonBody<{ amountCents?: number; method?: PaymentMethod; reason: string }>(
-      options,
-    );
-    const orderTotal = parsePriceToCents(order.total);
-    const refundable = orderTotal - order.refundedAmountCents;
-    const amount = body.amountCents ?? refundable;
-    if (amount <= 0 || amount > refundable) {
+    if (order.status === "cancelled" || order.status === "refunded") {
+      throw new DemoApiError(`Cannot refund an order that is ${order.status}`, 409);
+    }
+
+    const body = parseJsonBody<{
+      items?: Array<{ orderItemId: string; quantity: number }>;
+      amountCents?: number;
+      method?: PaymentMethod;
+      reason: string;
+    }>(options);
+
+    const orderTotalCents = parsePriceToCents(order.total);
+    const remainingRefundable = orderTotalCents - order.refundedAmountCents;
+    let refundAmountCents = 0;
+
+    if (body.items && body.items.length > 0) {
+      const orderItems = order.items ?? [];
+      const itemById = new Map(orderItems.map((i) => [i.id, i]));
+      const totalLineNetCents = orderItems.reduce(
+        (sum, i) => sum + (parsePriceToCents(i.unitPrice) * i.quantity - i.discountCents),
+        0,
+      );
+
+      const requestedById = new Map<string, number>();
+      for (const reqItem of body.items) {
+        requestedById.set(
+          reqItem.orderItemId,
+          (requestedById.get(reqItem.orderItemId) ?? 0) + reqItem.quantity,
+        );
+      }
+
+      let refundLineShareCents = 0;
+      const now = new Date().toISOString();
+      for (const [orderItemId, qty] of requestedById.entries()) {
+        const item = itemById.get(orderItemId);
+        if (!item) throw new DemoApiError(`Order item ${orderItemId} not found`, 404);
+        const remainingQty = item.quantity - item.refundedQty;
+        if (qty <= 0 || qty > remainingQty) {
+          throw new DemoApiError(
+            `Refund quantity (${qty}) exceeds remaining quantity (${remainingQty}) for ${item.productName}`,
+            400,
+          );
+        }
+        const lineNet = parsePriceToCents(item.unitPrice) * item.quantity - item.discountCents;
+        refundLineShareCents += Math.round((lineNet * qty) / item.quantity);
+        item.refundedQty += qty;
+
+        const prod = db.products.find((p) => p.id === item.productId && p.tenantId === tenant.id);
+        if (prod) {
+          prod.stockQty += qty;
+          prod.updatedAt = now;
+        }
+        db.inventoryMovements.push({
+          id: uuid(),
+          tenantId: tenant.id,
+          locationId: order.locationId,
+          productId: item.productId,
+          actorId: user.id,
+          orderId: order.id,
+          delta: qty,
+          reason: `Refund: ${body.reason || "Customer refund"}`,
+          createdAt: now,
+        });
+      }
+
+      const allUnitsAfter = orderItems.every((i) => i.refundedQty === i.quantity);
+      refundAmountCents = allUnitsAfter
+        ? remainingRefundable
+        : totalLineNetCents > 0
+          ? Math.round((orderTotalCents * refundLineShareCents) / totalLineNetCents)
+          : 0;
+      refundAmountCents = Math.min(remainingRefundable, Math.max(0, refundAmountCents));
+    } else {
+      refundAmountCents = body.amountCents ?? remainingRefundable;
+    }
+
+    if (refundAmountCents <= 0 || refundAmountCents > remainingRefundable) {
       throw new DemoApiError("Invalid refund amount", 400);
     }
+
     const refund: Refund = {
       id: uuid(),
       tenantId: tenant.id,
       orderId: order.id,
       actorId: user.id,
-      amountCents: amount,
+      amountCents: refundAmountCents,
       method: body.method ?? "cash",
       reason: body.reason || "Customer refund",
       createdAt: new Date().toISOString(),
     };
-    order.refundedAmountCents += amount;
-    order.status = order.refundedAmountCents >= orderTotal ? "refunded" : "partially_refunded";
+    order.refundedAmountCents += refundAmountCents;
+    order.status = order.refundedAmountCents >= orderTotalCents ? "refunded" : "partially_refunded";
     order.refunds = [...(order.refunds ?? []), refund];
     saveDb(db);
     return order;
@@ -1220,6 +1291,7 @@ function handleAdminAndAnalyticsRoutes(
   db: DemoDatabase,
   method: string,
   pathname: string,
+  params: URLSearchParams,
   options: RequestInit,
   user: DemoUserRecord,
   tenant: Tenant,
@@ -1304,7 +1376,17 @@ function handleAdminAndAnalyticsRoutes(
   }
 
   if (method === "GET" && pathname === "/customers") {
-    return { data: db.customers.filter((c) => c.tenantId === tenant.id) };
+    const q = (params.get("q") ?? "").trim().toLowerCase();
+    let list = db.customers.filter((c) => c.tenantId === tenant.id);
+    if (q) {
+      list = list.filter(
+        (c) =>
+          c.name.toLowerCase().includes(q) ||
+          (c.email?.toLowerCase().includes(q) ?? false) ||
+          (c.phone?.toLowerCase().includes(q) ?? false),
+      );
+    }
+    return { data: list, total: list.length };
   }
 
   if (method === "POST" && pathname === "/customers") {
@@ -1329,8 +1411,174 @@ function handleAdminAndAnalyticsRoutes(
     return customer;
   }
 
+  const customerMatch = /^\/customers\/([^/]+)$/.exec(pathname);
+  if (customerMatch) {
+    const customer = db.customers.find((c) => c.id === customerMatch[1] && c.tenantId === tenant.id);
+    if (method === "PATCH") {
+      requireRole(user, "owner", "manager");
+      if (!customer) throw new DemoApiError("Customer not found", 404);
+      const body = parseJsonBody<Partial<Customer>>(options);
+      if (typeof body.name === "string" && body.name.trim()) customer.name = body.name.trim();
+      if (body.email !== undefined) customer.email = body.email;
+      if (body.phone !== undefined) customer.phone = body.phone;
+      if (typeof body.taxExempt === "boolean") customer.taxExempt = body.taxExempt;
+      saveDb(db);
+      return customer;
+    }
+    if (method === "DELETE") {
+      requireRole(user, "owner", "manager");
+      if (!customer) throw new DemoApiError("Customer not found", 404);
+      db.customers = db.customers.filter((c) => c.id !== customer.id);
+      saveDb(db);
+      return { success: true };
+    }
+  }
+
   if (method === "GET" && pathname === "/locations") {
     return { data: db.locations.filter((l) => l.tenantId === tenant.id) };
+  }
+
+  if (method === "POST" && pathname === "/locations") {
+    requireRole(user, "owner", "manager");
+    const body = parseJsonBody<{ name: string; code: string; address?: string | null }>(options);
+    const limits = PLAN_LIMITS[tenant.plan] ?? PLAN_LIMITS.starter!;
+    const currentCount = db.locations.filter((l) => l.tenantId === tenant.id).length;
+    if (currentCount >= limits.maxLocations) {
+      throw new DemoApiError(`Plan limit reached (${limits.maxLocations} locations)`, 403);
+    }
+    const code = body.code.trim().toUpperCase();
+    if (db.locations.some((l) => l.tenantId === tenant.id && l.code.toUpperCase() === code)) {
+      throw new DemoApiError("Location code already exists", 409);
+    }
+    const loc: Location = {
+      id: uuid(),
+      tenantId: tenant.id,
+      name: body.name.trim(),
+      code,
+      address: body.address ?? null,
+      isDefault: false,
+      createdAt: new Date().toISOString(),
+    };
+    db.locations.push(loc);
+    saveDb(db);
+    return loc;
+  }
+
+  const locInvMatch = /^\/locations\/([^/]+)\/inventory$/.exec(pathname);
+  if (method === "GET" && locInvMatch) {
+    const loc = db.locations.find((l) => l.id === locInvMatch[1] && l.tenantId === tenant.id);
+    if (!loc) throw new DemoApiError("Location not found", 404);
+    const items = db.products
+      .filter((p) => p.tenantId === tenant.id && p.archivedAt === null)
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((p) => {
+        const lvl = db.inventoryLevels.find(
+          (il) => il.tenantId === tenant.id && il.locationId === loc.id && il.productId === p.id,
+        );
+        return {
+          productId: p.id,
+          name: p.name,
+          sku: p.sku,
+          stockQty: lvl?.stockQty ?? (loc.isDefault ? p.stockQty : 0),
+          lowStockThreshold: p.lowStockThreshold,
+        };
+      });
+    return { location: loc, items };
+  }
+
+  if (method === "POST" && pathname === "/inventory/transfer") {
+    requireRole(user, "owner", "manager");
+    const body = parseJsonBody<{
+      fromLocationId: string;
+      toLocationId: string;
+      productId: string;
+      quantity: number;
+      reason?: string;
+    }>(options);
+    if (body.fromLocationId === body.toLocationId) {
+      throw new DemoApiError("Source and destination locations must differ", 400);
+    }
+    const fromLoc = db.locations.find(
+      (l) => l.id === body.fromLocationId && l.tenantId === tenant.id,
+    );
+    const toLoc = db.locations.find((l) => l.id === body.toLocationId && l.tenantId === tenant.id);
+    if (!fromLoc || !toLoc) throw new DemoApiError("Location not found", 404);
+
+    const product = db.products.find(
+      (p) => p.id === body.productId && p.tenantId === tenant.id && p.archivedAt === null,
+    );
+    if (!product) throw new DemoApiError("Product not found", 404);
+
+    const now = new Date().toISOString();
+    let fromLvl = db.inventoryLevels.find(
+      (il) =>
+        il.tenantId === tenant.id &&
+        il.locationId === fromLoc.id &&
+        il.productId === product.id,
+    );
+    if (!fromLvl) {
+      fromLvl = {
+        id: uuid(),
+        tenantId: tenant.id,
+        locationId: fromLoc.id,
+        productId: product.id,
+        stockQty: fromLoc.isDefault ? product.stockQty : 0,
+        updatedAt: now,
+      };
+      db.inventoryLevels.push(fromLvl);
+    }
+    if (fromLvl.stockQty < body.quantity) {
+      throw new DemoApiError("Insufficient stock at source location", 400);
+    }
+    fromLvl.stockQty -= body.quantity;
+    fromLvl.updatedAt = now;
+
+    let toLvl = db.inventoryLevels.find(
+      (il) =>
+        il.tenantId === tenant.id &&
+        il.locationId === toLoc.id &&
+        il.productId === product.id,
+    );
+    if (!toLvl) {
+      toLvl = {
+        id: uuid(),
+        tenantId: tenant.id,
+        locationId: toLoc.id,
+        productId: product.id,
+        stockQty: 0,
+        updatedAt: now,
+      };
+      db.inventoryLevels.push(toLvl);
+    }
+    toLvl.stockQty += body.quantity;
+    toLvl.updatedAt = now;
+
+    db.inventoryMovements.push(
+      {
+        id: uuid(),
+        tenantId: tenant.id,
+        locationId: fromLoc.id,
+        productId: product.id,
+        actorId: user.id,
+        orderId: null,
+        delta: -body.quantity,
+        reason: body.reason || `Transfer out to ${toLoc.code}`,
+        createdAt: now,
+      },
+      {
+        id: uuid(),
+        tenantId: tenant.id,
+        locationId: toLoc.id,
+        productId: product.id,
+        actorId: user.id,
+        orderId: null,
+        delta: body.quantity,
+        reason: body.reason || `Transfer in from ${fromLoc.code}`,
+        createdAt: now,
+      },
+    );
+    saveDb(db);
+    return { fromStockQty: fromLvl.stockQty, toStockQty: toLvl.stockQty };
   }
 
   if (method === "GET" && pathname === "/analytics/summary") {
@@ -1423,7 +1671,15 @@ export async function handleDemoFetch<T>(
   const orderResult = handleOrderAndShiftRoutes(db, method, cleanPath, params, options, user, tenant);
   if (orderResult !== undefined) return orderResult as T;
 
-  const adminResult = handleAdminAndAnalyticsRoutes(db, method, cleanPath, options, user, tenant);
+  const adminResult = handleAdminAndAnalyticsRoutes(
+    db,
+    method,
+    cleanPath,
+    params,
+    options,
+    user,
+    tenant,
+  );
   if (adminResult !== undefined) return adminResult as T;
 
   throw new DemoApiError(`Demo route not implemented: ${method} ${cleanPath}`, 404);

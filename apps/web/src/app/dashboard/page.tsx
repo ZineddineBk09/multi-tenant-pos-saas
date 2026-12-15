@@ -7,6 +7,8 @@ import {
   formatCurrency,
   type AnalyticsSummary,
   type Order,
+  type OrderStatus,
+  type PaymentMethod,
   type Tenant,
   type User,
   type UserRole,
@@ -58,6 +60,16 @@ export default function DashboardPage() {
   const [taxBpsInput, setTaxBpsInput] = useState("800");
   const [currencyInput, setCurrencyInput] = useState("USD");
 
+  const [orderStatusFilter, setOrderStatusFilter] = useState<"" | OrderStatus>("");
+  const [ordersOffset, setOrdersOffset] = useState(0);
+  const [ordersTotal, setOrdersTotal] = useState(0);
+
+  const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [refundQtys, setRefundQtys] = useState<Record<string, number>>({});
+  const [refundMethod, setRefundMethod] = useState<PaymentMethod>("cash");
+  const [refundReason, setRefundReason] = useState("Customer return");
+  const [refundLoading, setRefundLoading] = useState(false);
+
   const loadDashboard = useCallback(async () => {
     const me = await apiFetch<{ user: User; tenant: Tenant }>("/auth/me");
     setUser(me.user);
@@ -65,17 +77,24 @@ export default function DashboardPage() {
     setTaxBpsInput(String(me.tenant.taxRateBps));
     setCurrencyInput(me.tenant.currency);
 
+    const orderParams = new URLSearchParams({
+      limit: "8",
+      offset: String(ordersOffset),
+    });
+    if (orderStatusFilter) orderParams.set("status", orderStatusFilter);
+
     const isManager = me.user.role === "owner" || me.user.role === "manager";
     const [analyticsRes, ordersRes, staffRes] = await Promise.all([
       apiFetch<AnalyticsSummary>("/analytics/summary"),
-      apiFetch<{ data: Order[] }>("/orders?limit=8&offset=0"),
+      apiFetch<{ data: Order[]; total?: number }>(`/orders?${orderParams.toString()}`),
       isManager ? apiFetch<{ data: User[] }>("/users") : Promise.resolve({ data: [] }),
     ]);
 
     setSummary(analyticsRes);
     setOrders(ordersRes.data);
+    setOrdersTotal(ordersRes.total ?? ordersRes.data.length);
     setStaff(staffRes.data);
-  }, []);
+  }, [ordersOffset, orderStatusFilter]);
 
   useEffect(() => {
     loadDashboard().catch(() => router.push("/login"));
@@ -159,6 +178,55 @@ export default function DashboardPage() {
       await loadDashboard();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Void failed");
+    }
+  }
+
+  async function openOrderDetails(orderId: string) {
+    setError("");
+    try {
+      const fullOrder = await apiFetch<Order>(`/orders/${orderId}`);
+      setSelectedOrder(fullOrder);
+      const initialQtys: Record<string, number> = {};
+      for (const item of fullOrder.items ?? []) {
+        initialQtys[item.id] = 0;
+      }
+      setRefundQtys(initialQtys);
+      setRefundMethod("cash");
+      setRefundReason("Customer return");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load order details");
+    }
+  }
+
+  async function handleRefundSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedOrder) return;
+    const items = Object.entries(refundQtys)
+      .filter(([, qty]) => qty > 0)
+      .map(([orderItemId, quantity]) => ({ orderItemId, quantity }));
+    if (items.length === 0) {
+      setError("Select at least 1 item quantity to refund");
+      return;
+    }
+
+    setRefundLoading(true);
+    setError("");
+    try {
+      const updated = await apiFetch<Order>(`/orders/${selectedOrder.id}/refund`, {
+        method: "POST",
+        body: JSON.stringify({
+          items,
+          method: refundMethod,
+          reason: refundReason || "Customer return",
+        }),
+      });
+      setSelectedOrder(updated);
+      setNotice(`Refund recorded for order #${updated.id.slice(0, 8)} (${updated.status}).`);
+      await loadDashboard();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Refund failed");
+    } finally {
+      setRefundLoading(false);
     }
   }
 
@@ -260,7 +328,24 @@ export default function DashboardPage() {
 
       <div className="grid gap-8 lg:grid-cols-2">
         <div>
-          <h2 className="mb-3 text-lg font-semibold text-slate-900">Recent Orders</h2>
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <h2 className="text-lg font-semibold text-slate-900">Order History</h2>
+            <Select
+              aria-label="Filter orders by status"
+              value={orderStatusFilter}
+              onChange={(e) => {
+                setOrdersOffset(0);
+                setOrderStatusFilter(e.target.value as "" | OrderStatus);
+              }}
+              className="w-44"
+            >
+              <option value="">All statuses</option>
+              <option value="completed">Completed</option>
+              <option value="partially_refunded">Partially Refunded</option>
+              <option value="refunded">Refunded</option>
+              <option value="cancelled">Cancelled</option>
+            </Select>
+          </div>
           <DataTable>
             <Table>
               <TableHead>
@@ -288,23 +373,71 @@ export default function DashboardPage() {
                         {ord.status}
                       </Badge>
                     </TableCell>
-                    <TableCell>{formatCurrency(ord.total, currency, locale)}</TableCell>
                     <TableCell>
-                      {isManager && ord.status === "completed" && (
+                      <div>{formatCurrency(ord.total, currency, locale)}</div>
+                      {ord.refundedAmountCents > 0 && (
+                        <div className="text-xs text-amber-700">
+                          Refunded {formatCurrency(ord.refundedAmountCents, currency, locale, true)}
+                        </div>
+                      )}
+                    </TableCell>
+                    <TableCell>
+                      <div className="flex gap-1.5">
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => void handleVoidOrder(ord.id)}
+                          onClick={() => void openOrderDetails(ord.id)}
                         >
-                          Void
+                          Details
                         </Button>
-                      )}
+                        {isManager && ord.status === "completed" && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => void handleVoidOrder(ord.id)}
+                          >
+                            Void
+                          </Button>
+                        )}
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}
+                {orders.length === 0 && (
+                  <TableRow>
+                    <TableCell className="text-slate-500">No orders match filter</TableCell>
+                    <TableCell>{""}</TableCell>
+                    <TableCell>{""}</TableCell>
+                    <TableCell>{""}</TableCell>
+                  </TableRow>
+                )}
               </TableBody>
             </Table>
           </DataTable>
+          <div className="mt-3 flex items-center justify-between text-xs text-slate-600">
+            <span>
+              Showing {orders.length === 0 ? 0 : ordersOffset + 1}–{ordersOffset + orders.length} of{" "}
+              {ordersTotal}
+            </span>
+            <div className="flex gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={ordersOffset === 0}
+                onClick={() => setOrdersOffset((prev) => Math.max(0, prev - 8))}
+              >
+                Previous
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={ordersOffset + 8 >= ordersTotal}
+                onClick={() => setOrdersOffset((prev) => prev + 8)}
+              >
+                Next
+              </Button>
+            </div>
+          </div>
         </div>
 
         <div className="space-y-6">
@@ -480,6 +613,123 @@ export default function DashboardPage() {
             Save Settings
           </Button>
         </form>
+      </Dialog>
+
+      <Dialog
+        open={!!selectedOrder}
+        onClose={() => setSelectedOrder(null)}
+        title={selectedOrder ? `Order #${selectedOrder.id.slice(0, 8)}` : "Order Details"}
+      >
+        {selectedOrder && (
+          <div className="space-y-4 text-sm">
+            <div className="flex items-center justify-between rounded-lg bg-slate-50 p-3">
+              <div>
+                <p className="font-medium text-slate-900">
+                  Total: {formatCurrency(selectedOrder.total, currency, locale)}
+                </p>
+                <p className="text-xs text-slate-500">
+                  {new Date(selectedOrder.createdAt).toLocaleString()}
+                </p>
+              </div>
+              <Badge
+                variant={
+                  selectedOrder.status === "completed"
+                    ? "success"
+                    : selectedOrder.status === "cancelled"
+                      ? "default"
+                      : "warning"
+                }
+              >
+                {selectedOrder.status}
+              </Badge>
+            </div>
+
+            <div className="space-y-2">
+              <p className="font-medium text-slate-800">Line Items</p>
+              {(selectedOrder.items ?? []).map((item) => {
+                const remaining = item.quantity - item.refundedQty;
+                return (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 rounded border border-slate-200 px-3 py-2"
+                  >
+                    <div>
+                      <p className="font-medium text-slate-900">{item.productName}</p>
+                      <p className="text-xs text-slate-500">
+                        {formatCurrency(item.unitPrice, currency, locale)} × {item.quantity}
+                        {item.refundedQty > 0 ? ` (${item.refundedQty} refunded)` : ""}
+                      </p>
+                    </div>
+                    {isManager &&
+                      remaining > 0 &&
+                      (selectedOrder.status === "completed" ||
+                        selectedOrder.status === "partially_refunded") && (
+                        <Input
+                          type="number"
+                          aria-label={`Refund quantity for ${item.productName}`}
+                          min={0}
+                          max={remaining}
+                          value={refundQtys[item.id] ?? 0}
+                          onChange={(e) =>
+                            setRefundQtys((prev) => ({
+                              ...prev,
+                              [item.id]: Math.min(remaining, Math.max(0, Number(e.target.value))),
+                            }))
+                          }
+                          className="w-20"
+                        />
+                      )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {(selectedOrder.refunds ?? []).length > 0 && (
+              <div className="space-y-1 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs">
+                <p className="font-medium text-amber-900">Refund History</p>
+                {(selectedOrder.refunds ?? []).map((ref) => (
+                  <p key={ref.id} className="text-amber-800">
+                    {formatCurrency(ref.amountCents, currency, locale, true)} ({ref.method}) —{" "}
+                    {ref.reason}
+                  </p>
+                ))}
+              </div>
+            )}
+
+            {isManager &&
+              (selectedOrder.status === "completed" ||
+                selectedOrder.status === "partially_refunded") && (
+                <form onSubmit={handleRefundSubmit} className="space-y-3 border-t pt-3">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <Label htmlFor="refund-method">Refund Method</Label>
+                      <Select
+                        id="refund-method"
+                        value={refundMethod}
+                        onChange={(e) => setRefundMethod(e.target.value as PaymentMethod)}
+                      >
+                        <option value="cash">Cash</option>
+                        <option value="card">Card</option>
+                        <option value="other">Other</option>
+                      </Select>
+                    </div>
+                    <div>
+                      <Label htmlFor="refund-reason">Reason</Label>
+                      <Input
+                        id="refund-reason"
+                        value={refundReason}
+                        onChange={(e) => setRefundReason(e.target.value)}
+                        required
+                      />
+                    </div>
+                  </div>
+                  <Button type="submit" className="w-full" disabled={refundLoading}>
+                    {refundLoading ? "Processing Refund..." : "Issue Refund & Restock"}
+                  </Button>
+                </form>
+              )}
+          </div>
+        )}
       </Dialog>
     </PosShell>
   );

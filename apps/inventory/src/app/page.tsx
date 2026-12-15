@@ -8,7 +8,13 @@ import {
   getApiUrl,
   isDemoMode,
 } from "@pos/api-client";
-import { formatCurrency, type Category, type Product, type Tenant } from "@pos/types";
+import {
+  formatCurrency,
+  type Category,
+  type Location,
+  type Product,
+  type Tenant,
+} from "@pos/types";
 import {
   Badge,
   Button,
@@ -93,6 +99,21 @@ export default function InventoryPage() {
   const [adjustReason, setAdjustReason] = useState("Manual adjustment");
   const [error, setError] = useState("");
 
+  const [locations, setLocations] = useState<Location[]>([]);
+  const [selectedLocationId, setSelectedLocationId] = useState("");
+  const [locationStockMap, setLocationStockMap] = useState<Record<string, number>>({});
+  const [locationDialogOpen, setLocationDialogOpen] = useState(false);
+  const [locName, setLocName] = useState("");
+  const [locCode, setLocCode] = useState("");
+  const [locAddress, setLocAddress] = useState("");
+
+  const [transferDialogOpen, setTransferDialogOpen] = useState(false);
+  const [transferFromId, setTransferFromId] = useState("");
+  const [transferToId, setTransferToId] = useState("");
+  const [transferProductId, setTransferProductId] = useState("");
+  const [transferQty, setTransferQty] = useState(1);
+  const [transferReason, setTransferReason] = useState("Branch restock");
+
   useEffect(() => {
     const timer = setTimeout(() => {
       setOffset(0);
@@ -114,16 +135,34 @@ export default function InventoryPage() {
     if (debouncedSearch) params.set("q", debouncedSearch);
     if (categoryFilter) params.set("categoryId", categoryFilter);
 
-    const [productsRes, categoriesRes] = await Promise.all([
+    const [productsRes, categoriesRes, locationsRes] = await Promise.all([
       apiFetch<{ data: Product[]; total: number }>(`/products?${params}`),
       apiFetch<{ data: Category[] }>("/categories"),
+      apiFetch<{ data: Location[] }>("/locations").catch(() => ({ data: [] })),
     ]);
 
     setProducts(productsRes.data);
     setTotal(productsRes.total);
     setCategories(categoriesRes.data);
+    setLocations(locationsRes.data);
+
+    if (selectedLocationId) {
+      const locInv = await apiFetch<{
+        location: Location;
+        items: Array<{ productId: string; stockQty: number }>;
+      }>(`/locations/${selectedLocationId}/inventory`).catch(() => null);
+      if (locInv) {
+        const nextMap: Record<string, number> = {};
+        for (const item of locInv.items) {
+          nextMap[item.productId] = item.stockQty;
+        }
+        setLocationStockMap(nextMap);
+      }
+    } else {
+      setLocationStockMap({});
+    }
     setLoading(false);
-  }, [debouncedSearch, categoryFilter, offset]);
+  }, [debouncedSearch, categoryFilter, offset, selectedLocationId]);
 
   useEffect(() => {
     loadData().catch((err) => {
@@ -259,6 +298,60 @@ export default function InventoryPage() {
     }
   }
 
+  async function handleCreateLocation(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    try {
+      const created = await apiFetch<Location>("/locations", {
+        method: "POST",
+        body: JSON.stringify({
+          name: locName,
+          code: locCode.toUpperCase(),
+          address: locAddress.trim() || null,
+        }),
+      });
+      setLocName("");
+      setLocCode("");
+      setLocAddress("");
+      setLocationDialogOpen(false);
+      setStatusMessage(`Created branch "${created.name}" (${created.code}).`);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create branch");
+    }
+  }
+
+  function openTransferDialog() {
+    setError("");
+    setTransferFromId(locations[0]?.id ?? "");
+    setTransferToId(locations[1]?.id ?? locations[0]?.id ?? "");
+    setTransferProductId(products[0]?.id ?? "");
+    setTransferQty(1);
+    setTransferDialogOpen(true);
+  }
+
+  async function handleTransferStock(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    try {
+      await apiFetch("/inventory/transfer", {
+        method: "POST",
+        body: JSON.stringify({
+          fromLocationId: transferFromId,
+          toLocationId: transferToId,
+          productId: transferProductId,
+          quantity: transferQty,
+          reason: transferReason || "Branch restock",
+        }),
+      });
+      setTransferDialogOpen(false);
+      setStatusMessage(`Transferred ${transferQty} units between branches.`);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Stock transfer failed");
+    }
+  }
+
   const currency = tenant?.currency ?? "USD";
   const locale = tenant?.locale ?? "en-US";
 
@@ -269,6 +362,14 @@ export default function InventoryPage() {
         description="Products, categories, CSV import/export, and stock levels"
         actions={
           <>
+            <Button variant="outline" onClick={() => setLocationDialogOpen(true)}>
+              + Branch
+            </Button>
+            {locations.length >= 2 && (
+              <Button variant="outline" onClick={openTransferDialog}>
+                Transfer Stock
+              </Button>
+            )}
             <Button variant="outline" onClick={() => setCategoryDialogOpen(true)}>
               + Category
             </Button>
@@ -308,6 +409,7 @@ export default function InventoryPage() {
           className="max-w-sm"
         />
         <Select
+          aria-label="Filter by category"
           value={categoryFilter}
           onChange={(e) => {
             setOffset(0);
@@ -322,6 +424,21 @@ export default function InventoryPage() {
             </option>
           ))}
         </Select>
+        {locations.length > 0 && (
+          <Select
+            aria-label="Select store branch"
+            value={selectedLocationId}
+            onChange={(e) => setSelectedLocationId(e.target.value)}
+            className="max-w-xs"
+          >
+            <option value="">All / Primary Stock</option>
+            {locations.map((loc) => (
+              <option key={loc.id} value={loc.id}>
+                {loc.name} ({loc.code})
+              </option>
+            ))}
+          </Select>
+        )}
       </div>
 
       {loading ? (
@@ -341,15 +458,19 @@ export default function InventoryPage() {
                 </tr>
               </TableHead>
               <TableBody>
-                {products.map((product) => (
+                {products.map((product) => {
+                  const displayStock = selectedLocationId
+                    ? (locationStockMap[product.id] ?? 0)
+                    : product.stockQty;
+                  return (
                   <TableRow key={product.id}>
                     <TableCell className="font-medium">{product.name}</TableCell>
                     <TableCell>{product.sku}</TableCell>
                     <TableCell>{product.category?.name ?? "—"}</TableCell>
                     <TableCell>{formatCurrency(product.price, currency, locale)}</TableCell>
                     <TableCell>
-                      <span className="mr-2">{product.stockQty}</span>
-                      {product.stockQty <= product.lowStockThreshold && (
+                      <span className="mr-2">{displayStock}</span>
+                      {displayStock <= product.lowStockThreshold && (
                         <Badge variant="warning">Low</Badge>
                       )}
                     </TableCell>
@@ -378,7 +499,8 @@ export default function InventoryPage() {
                       </div>
                     </TableCell>
                   </TableRow>
-                ))}
+                  );
+                })}
               </TableBody>
             </Table>
           </DataTable>
@@ -545,6 +667,120 @@ export default function InventoryPage() {
           </div>
           <Button type="submit" className="w-full">
             Apply Adjustment
+          </Button>
+        </form>
+      </Dialog>
+
+      <Dialog
+        open={locationDialogOpen}
+        onClose={() => setLocationDialogOpen(false)}
+        title="Add Store Branch"
+      >
+        <form onSubmit={handleCreateLocation} className="space-y-4">
+          <div>
+            <Label htmlFor="loc-name">Branch Name</Label>
+            <Input
+              id="loc-name"
+              value={locName}
+              onChange={(e) => setLocName(e.target.value)}
+              placeholder="e.g. Westside Mall"
+              required
+            />
+          </div>
+          <div>
+            <Label htmlFor="loc-code">Branch Code</Label>
+            <Input
+              id="loc-code"
+              value={locCode}
+              onChange={(e) => setLocCode(e.target.value)}
+              placeholder="e.g. WEST-02"
+              required
+            />
+          </div>
+          <div>
+            <Label htmlFor="loc-address">Address (Optional)</Label>
+            <Input
+              id="loc-address"
+              value={locAddress}
+              onChange={(e) => setLocAddress(e.target.value)}
+            />
+          </div>
+          <Button type="submit" className="w-full">
+            Create Branch
+          </Button>
+        </form>
+      </Dialog>
+
+      <Dialog
+        open={transferDialogOpen}
+        onClose={() => setTransferDialogOpen(false)}
+        title="Transfer Stock Between Branches"
+      >
+        <form onSubmit={handleTransferStock} className="space-y-4">
+          <div>
+            <Label htmlFor="transfer-from">From Branch</Label>
+            <Select
+              id="transfer-from"
+              value={transferFromId}
+              onChange={(e) => setTransferFromId(e.target.value)}
+            >
+              {locations.map((loc) => (
+                <option key={loc.id} value={loc.id}>
+                  {loc.name} ({loc.code})
+                </option>
+              ))}
+            </Select>
+          </div>
+          <div>
+            <Label htmlFor="transfer-to">To Branch</Label>
+            <Select
+              id="transfer-to"
+              value={transferToId}
+              onChange={(e) => setTransferToId(e.target.value)}
+            >
+              {locations.map((loc) => (
+                <option key={loc.id} value={loc.id}>
+                  {loc.name} ({loc.code})
+                </option>
+              ))}
+            </Select>
+          </div>
+          <div>
+            <Label htmlFor="transfer-product">Product</Label>
+            <Select
+              id="transfer-product"
+              value={transferProductId}
+              onChange={(e) => setTransferProductId(e.target.value)}
+            >
+              {products.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.sku})
+                </option>
+              ))}
+            </Select>
+          </div>
+          <div>
+            <Label htmlFor="transfer-qty">Quantity</Label>
+            <Input
+              id="transfer-qty"
+              type="number"
+              min={1}
+              value={transferQty}
+              onChange={(e) => setTransferQty(Number(e.target.value))}
+              required
+            />
+          </div>
+          <div>
+            <Label htmlFor="transfer-reason">Reason</Label>
+            <Input
+              id="transfer-reason"
+              value={transferReason}
+              onChange={(e) => setTransferReason(e.target.value)}
+              required
+            />
+          </div>
+          <Button type="submit" className="w-full">
+            Transfer Stock
           </Button>
         </form>
       </Dialog>
